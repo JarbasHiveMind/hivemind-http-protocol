@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.21a2](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.21a2) (2026-12-22)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.21a1...0.0.21a2)
+
+**Merged pull requests:**
+
+- chore: require Python 3.11 or later [\#72](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/72) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.0.21a1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.21a1) (2026-11-13)
 
 [Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.20a2...0.0.21a1)
@@ -236,6 +244,18 @@
 **Merged pull requests:**
 
 - Configure Renovate [\#2](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/2) ([renovate[bot]](https://github.com/apps/renovate))
+
+## [0.0.1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.1) (2025-01-15)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.1a2...0.0.1)
+
+## [0.0.1a2](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.1a2) (2025-01-07)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/ce902ba01ef3c753f9ec837445a2ac4141d18abf...0.0.1a2)
+
+**Merged pull requests:**
+
+- improve thread safety [\#1](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/1) ([JarbasAl](https://github.com/JarbasAl))
 
 
 
