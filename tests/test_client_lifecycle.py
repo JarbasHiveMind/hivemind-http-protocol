@@ -72,6 +72,12 @@ def _reset_handler_state():
     HiveMindHttpHandler.db_sync.reset()
 
 
+def test_a_connection_is_marked_as_polled():
+    client = _handler(_DB(known={"good"})).get_client("agent", "good")
+
+    assert getattr(client, "polled", False) is True
+
+
 def test_known_key_is_resolved_without_syncing():
     db = _DB(known={"good"})
     client = _handler(db).get_client("agent", "good")
