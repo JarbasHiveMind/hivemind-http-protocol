@@ -68,8 +68,18 @@ Both transports can run at the same time by configuring them both:
 
 ### Python client example
 
+Add the client on the server first, and permit the message type that the example sends:
+
+```bash
+hivemind-core add-client --name my-app --access-key my-access-key \
+  --password "my-long-and-unique-password" --allow speak:synth
+```
+
 ```python
+import time
+
 from hivemind_bus_client.http_client import HiveMindHTTPClient, BinaryDataCallbacks
+from hivemind_bus_client.identity import NodeIdentity
 from hivemind_bus_client.message import HiveMessage, HiveMessageType
 from ovos_bus_client.message import Message
 
@@ -82,17 +92,24 @@ class MyBinaryCallbacks(BinaryDataCallbacks):
 
 client = HiveMindHTTPClient(
     key="my-access-key",
-    password="my-password",
+    password="my-long-and-unique-password",
     host="http://localhost",
     port=5679,
+    identity=NodeIdentity(app_name="my-app"),
     bin_callbacks=MyBinaryCallbacks(),
 )
 client.connect()   # calls POST /connect and completes the handshake
-client.start()     # background thread that polls for messages
 
 client.emit(HiveMessage(HiveMessageType.BUS,
                         Message("speak:synth", {"utterance": "hello world"})))
+time.sleep(10)     # a background thread polls for replies
+client.disconnect()
 ```
+
+`identity` gives the application its own identity file, where the client keeps the server
+key. The TTS callback runs only if the server has a binary protocol that answers
+`speak:synth`, such as
+[hivemind-audio-binary-protocol](https://github.com/JarbasHiveMind/hivemind-audio-binary-protocol).
 
 `emit()` raises `ConnectionAbortedError` if `connect()` was not called first, and the
 server answers a poll from an unconnected key with `{"error": "Client is not connected"}`.
