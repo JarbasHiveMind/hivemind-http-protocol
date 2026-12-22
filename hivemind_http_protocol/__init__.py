@@ -670,6 +670,10 @@ class HiveMindHttpHandler(web.RequestHandler):
             name=useragent,
             hm_protocol=self.hm_protocol
         )
+        # outbound frames wait in a bounded outbox until the client polls,
+        # so hivemind-core must use as few frames per message as it can. Set
+        # as an attribute: a core without the field ignores it
+        client.polled = True
         user = self.hm_protocol.db.get_client_by_api_key(key)
         if not user:
             # the key may have been added since the last sync; refresh once
