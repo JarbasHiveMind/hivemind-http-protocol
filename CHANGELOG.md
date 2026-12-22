@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.21a3](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.21a3) (2026-12-22)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.21a2...0.0.21a3)
+
+**Merged pull requests:**
+
+- docs: make the README client example run [\#75](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/75) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.0.21a2](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.21a2) (2026-12-22)
 
 [Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.21a1...0.0.21a2)
