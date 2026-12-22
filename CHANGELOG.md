@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.22a1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.22a1) (2026-12-22)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.21a3...0.0.22a1)
+
+**Merged pull requests:**
+
+- fix: mark an HTTP connection as polled [\#76](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/76) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.0.21a3](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.21a3) (2026-12-22)
 
 [Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.21a2...0.0.21a3)
