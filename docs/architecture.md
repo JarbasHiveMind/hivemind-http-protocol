@@ -24,6 +24,34 @@ are held in the queue until the client polls `/get_messages` or
 This model adds latency proportional to the polling interval, but works in
 environments where long-lived connections are blocked.
 
+## A client that connects again
+
+The server holds one connection for each access key. A satellite that loses
+power sends no `/disconnect`, so its old connection is still there when it
+returns. `ConnectHandler` finds out if that connection is alive. It does this
+check only when `/connect` arrives:
+
+- The old connection sent no request for 6 seconds: it is dead. The server ends
+  it, drops its queued messages, and starts a new handshake.
+- The old connection sent a request in the last 6 seconds: `/connect` waits
+  until the old connection is silent for 6 seconds. A client sends no other
+  request while it waits for `/connect`. If a request arrives during the wait,
+  another client is thus alive, and the server keeps the old connection.
+
+A satellite that returns keeps its session when it sends the same `session_id`
+as before.
+
+The code is `ConnectHandler.is_alive()` in `hivemind_http_protocol/__init__.py`.
+Keep `LIVENESS_TIMEOUT` longer than the slowest poll interval that
+[Operations](operations.md#polling-interval) permits.
+
+Do not use one access key for two clients. The server cannot tell their
+requests apart, so the second client gets no handshake and takes messages of
+the first one.
+
+With the Redis backend, a replica can do this check only for the connections
+that it holds.
+
 ## Session state
 
 The default session backend is `memory`, which stores connected clients and
@@ -58,7 +86,7 @@ Both drops are logged at WARNING.
 
 The bound lives in `RetentionQueue` (one client's outbox) and `RetentionStore` (the
 outboxes, with stale clients swept on each access). `ClientRegistry` owns the connection
-cache and both stores, text and binary, so dropping a client drops all three together.
+cache and both stores, text and binary, so dropping a client drops them all together.
 
 ## Route handlers
 

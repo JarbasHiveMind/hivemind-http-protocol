@@ -16,6 +16,19 @@ clients, poll `/get_messages` and `/get_binary_messages` every 1–5 seconds.
 Polling too frequently wastes resources; polling too slowly increases response
 latency.
 
+Poll at least every 5 seconds. After 6 seconds without a request, another client
+with the same access key can end the connection.
+
+## A satellite returns after a power loss
+
+The satellite connects again when its program starts and calls `connect()`. This
+takes about 10 seconds or less. You do not have to restart the server.
+
+If `connect()` fails with `timed out waiting for HiveMind handshake`, a second
+program can be using the same access key. Stop that program, or make a new key
+for it with `hivemind-core add-client` and put the key in its settings. Then
+start the satellite again.
+
 ## Multi-replica deployments
 
 HTTP keeps a short-lived server session because replies are buffered until the

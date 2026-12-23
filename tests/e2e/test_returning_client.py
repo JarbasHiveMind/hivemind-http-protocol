@@ -8,10 +8,13 @@ import asyncio
 import socket
 import threading
 import time
+from unittest.mock import patch
 
 import pytest
+import requests
 from hivemind_bus_client.http_client import HiveMindHTTPClient
 from hivemind_bus_client.identity import NodeIdentity
+from hivemind_bus_client.message import HiveMessage, HiveMessageType
 from hivescope import TopologyBuilder
 from json_database import JsonStorage
 from ovos_bus_client.message import Message
@@ -19,14 +22,15 @@ from ovos_bus_client.session import Session
 from ovos_utils.fakebus import FakeBus
 from tornado.ioloop import IOLoop
 
-from hivemind_http_protocol import HiveMindHttpHandler, HiveMindHttpProtocol
+from hivemind_http_protocol import (LIVENESS_TIMEOUT, HiveMindHttpHandler,
+                                    HiveMindHttpProtocol)
 
 PASSWORD = "returning-horse-battery-staple-92"
 UTTERANCE = "recognizer_loop:utterance"
 
 
 @pytest.fixture
-def server():
+def server(monkeypatch):
     """A hivemind-core with an HTTP listener on ``server.http_port``."""
     saved = {name: getattr(HiveMindHttpHandler, name) for name in
              ("hm_protocol", "registry", "redis_state", "session_backend")}
@@ -40,6 +44,8 @@ def server():
         sock.bind(("127.0.0.1", 0))
         master.http_port = sock.getsockname()[1]
     loops = []
+    # run() installs a policy, which would hide the loop that listen() sets
+    monkeypatch.setattr(asyncio, "set_event_loop_policy", lambda policy: None)
 
     def listen():
         asyncio.set_event_loop(asyncio.new_event_loop())
@@ -63,6 +69,8 @@ def server():
     finally:
         loops[0].add_callback(loops[0].stop)
         thread.join(timeout=10)
+        assert not thread.is_alive()
+        loops[0].close(all_fds=True)
         builder.stop_all()
         for name, value in saved.items():
             setattr(HiveMindHttpHandler, name, value)
@@ -100,6 +108,11 @@ def _lose_power(client):
     assert not client.is_alive()
 
 
+def _post(client, route, timeout=20):
+    return requests.post(client.base_url + route, timeout=timeout,
+                         params={"authorization": client.auth}).json()
+
+
 def _ask(server, client, text):
     """Ask, answer on the OVOS bus, and return the request that OVOS got."""
     client.emit(Message(UTTERANCE, {"utterances": [text]},
@@ -115,8 +128,6 @@ def _ask(server, client, text):
     return request
 
 
-@pytest.mark.xfail(strict=True, raises=ConnectionRefusedError,
-                   reason="hivemind-http-protocol#77")
 def test_a_satellite_that_lost_power_gets_its_session_back(server, boot):
     bedroom, kitchen = boot("bedroom"), boot("kitchen")
     bedroom.connect(handshake_max_retries=0)
@@ -133,3 +144,76 @@ def test_a_satellite_that_lost_power_gets_its_session_back(server, boot):
     _ask(server, bedroom, "bedroom")
     assert kitchen.heard == ["answer to after"]
     assert bedroom.heard == ["answer to bedroom"]
+
+
+def test_a_live_connection_does_not_end_when_its_key_connects_again(server, boot):
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+
+    assert _post(kitchen, "/connect") == {"status": "Connected"}
+
+    _ask(server, kitchen, "still here")
+
+
+def test_a_satellite_that_was_silent_for_long_does_not_wait(server, boot):
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    dead = HiveMindHttpHandler.registry.get("kitchen-key")
+    _lose_power(kitchen)
+    dead.last_request -= LIVENESS_TIMEOUT
+
+    assert _post(kitchen, "/connect", timeout=2) == {"status": "Connected"}
+
+    assert HiveMindHttpHandler.registry.get("kitchen-key") is not dead
+
+
+def test_a_connect_that_nobody_waits_for_takes_no_connection(server, boot):
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    dead = HiveMindHttpHandler.registry.get("kitchen-key")
+    _lose_power(kitchen)
+
+    with pytest.raises(requests.Timeout):
+        _post(kitchen, "/connect", timeout=1)
+    time.sleep(dead.last_request + LIVENESS_TIMEOUT + 1 - time.monotonic())
+
+    assert HiveMindHttpHandler.registry.get("kitchen-key") is dead
+
+
+@pytest.mark.parametrize("ended_by", ["return", "/disconnect"])
+def test_late_work_on_an_ended_connection_does_not_reach_the_next_one(
+        server, boot, ended_by):
+    """hivemind-core answers a QUERY on a worker thread, which can send on the
+    connection or close it after the satellite left."""
+    def late_work():
+        old.send(HiveMessage(HiveMessageType.BUS, Message("speak", {"utterance": "late"})))
+        old.disconnect(1011, "internal error")
+
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    old = HiveMindHttpHandler.registry.get("kitchen-key")
+    _lose_power(kitchen)
+    if ended_by == "/disconnect":
+        _post(kitchen, "/disconnect")
+        late_work()
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    if ended_by == "return":
+        late_work()
+
+    _ask(server, kitchen, "after")
+    assert kitchen.heard == ["answer to after"]
+
+
+def test_a_crash_in_the_handshake_counts_as_one_failure(server, boot):
+    """hivemind-core refuses an access key after some failed handshakes."""
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    connection = HiveMindHttpHandler.registry.get("kitchen-key")
+    _lose_power(kitchen)
+    connection.noise_handshake, connection.noise_transport = object(), None
+
+    with patch.object(server.hm_protocol, "_record_handshake_failure") as failure:
+        _post(kitchen, "/disconnect")
+
+    failure.assert_called_once_with(connection)

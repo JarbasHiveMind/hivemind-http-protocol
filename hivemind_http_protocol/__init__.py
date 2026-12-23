@@ -373,17 +373,23 @@ MAX_REQUEST_BODY_BYTES = 1 << 20
 BINARY_FLAG_VALUES = ("1", "true", "yes")
 
 
+#: Seconds without a request after which a connection counts as dead when its
+#: client connects again. Longer than the slowest poll interval that
+#: docs/operations.md allows (5 seconds).
+LIVENESS_TIMEOUT = 6.0
+
+
 class ClientRegistry:
     """Connections and their pending messages, keyed by api_key.
 
     HTTP has no long-lived socket to hang a connection off, so a client
     outlives any single request and this state is shared by every handler.
-    Tornado builds one handler per request, so an object owning the three
+    Tornado builds one handler per request, so an object owning the
     collections says that plainly. It is the memory session backend; the
     redis backend replaces the queues and connected flag, while the
     HiveMindClientConnection cache stays local to each replica.
 
-    ``pop`` drops all three together. The binary queue used to be left
+    ``pop`` drops them all together. The binary queue used to be left
     behind, and since ``messages_bin`` recreates it on read, the queue and
     its payloads survived for the life of the process.
     """
@@ -391,6 +397,9 @@ class ClientRegistry:
     def __init__(self, maxsize: int = DEFAULT_MAX_UNDELIVERED,
                  ttl: float = DEFAULT_UNDELIVERED_TTL):
         self.clients: Dict[str, HiveMindClientConnection] = {}
+        # Worker threads of the core send on a connection and end it while
+        # the IOLoop serves requests.
+        self.lock = threading.RLock()
         self.undelivered = RetentionStore(maxsize, ttl)
         self.undelivered_bin = RetentionStore(maxsize, ttl)
 
@@ -403,10 +412,24 @@ class ClientRegistry:
     def add(self, key: str, client: HiveMindClientConnection) -> None:
         self.clients[key] = client
 
+    def touch(self, key: str) -> None:
+        client = self.clients.get(key)
+        if client is not None:
+            client.last_request = time.monotonic()
+
     def pop(self, key: str) -> None:
         self.clients.pop(key, None)
         self.undelivered.pop(key, None)
         self.undelivered_bin.pop(key, None)
+
+    def release(self, key: str, client: HiveMindClientConnection) -> bool:
+        """Drop ``client`` and its messages. False if it no longer holds ``key``."""
+        with self.lock:
+            if self.clients.get(key) is not client:
+                return False
+            client.ended = True
+            self.pop(key)
+            return True
 
     def enqueue(self, key: str, payload: bytes | str, is_bin: bool) -> None:
         store = self.undelivered_bin if is_bin else self.undelivered
@@ -599,6 +622,16 @@ class HiveMindHttpHandler(web.RequestHandler):
             self.redis_state.disconnect(key)
         self.registry.pop(key)
 
+    def end_connection(self, key: str, client: HiveMindClientConnection) -> None:
+        # The release comes first. The core ends its own cleanup with
+        # client.disconnect(), which gets here again and must do nothing. If
+        # the core raises, a later /connect must still run handle_new_client.
+        if not self.registry.release(key, client):
+            return
+        if self.redis_state is not None:
+            self.redis_state.disconnect(key)
+        self.hm_protocol.handle_client_disconnected(client)
+
     def is_connected(self, key: str) -> bool:
         if key in self.registry:
             return True
@@ -644,28 +677,27 @@ class HiveMindHttpHandler(web.RequestHandler):
         if cache and key in self.registry:
             return self.registry.get(key)
 
+        def do_send(payload, is_bin):
+            # a frame of an ended connection would reach the next client of
+            # this key, which can not decrypt it
+            with self.registry.lock:
+                if not client.ended:
+                    self.enqueue_message(key, payload, is_bin)
+
         def do_disconnect(code=1000, reason=""):
             # Over a websocket the socket close reaches the core protocol
             # through on_close; here nothing closes, so tell the core the
-            # client is gone (callbacks, peer table) before the session goes.
-            # The core's own handle_client_disconnected ends by calling
-            # client.disconnect(), i.e. this function again; popping the
-            # registry entry first makes that second call a no-op instead
-            # of recursing until RecursionError.
-            was_registered = key in self.registry
-            self.clear_connected(key)
-            if not was_registered:
-                return
+            # client is gone (callbacks, peer table).
             LOG.debug(f"disconnecting client {key} (code={code}, reason={reason!r})")
             try:
-                self.hm_protocol.handle_client_disconnected(client)
+                self.end_connection(key, client)
             except Exception:
                 LOG.exception(f"disconnect callbacks failed for client {key}")
 
         client = HiveMindClientConnection(
             key=key,
             disconnect=do_disconnect,
-            send_msg=lambda payload, is_bin: self.enqueue_message(key, payload, is_bin),
+            send_msg=do_send,
             sess=Session(session_id="default"),  # will be re-assigned once client sends handshake
             name=useragent,
             hm_protocol=self.hm_protocol
@@ -674,6 +706,8 @@ class HiveMindHttpHandler(web.RequestHandler):
         # so hivemind-core must use as few frames per message as it can. Set
         # as an attribute: a core without the field ignores it
         client.polled = True
+        client.ended = False
+        client.last_request = time.monotonic()  # the only sign of life over HTTP
         user = self.hm_protocol.db.get_client_by_api_key(key)
         if not user:
             # the key may have been added since the last sync; refresh once
@@ -726,6 +760,25 @@ class HiveMindHttpHandler(web.RequestHandler):
 
 
 class ConnectHandler(HiveMindHttpHandler):
+    abandoned = False
+
+    def on_connection_close(self):
+        self.abandoned = True
+
+    async def is_alive(self, holder: HiveMindClientConnection) -> bool:
+        """Wait for a sign of life of the connection that holds the key.
+
+        A client that waits for the answer to its /connect sends no other
+        request, so a request that arrives meanwhile comes from another live
+        client. A connection that was silent long enough needs no wait.
+        """
+        last = holder.last_request
+        while time.monotonic() - last < LIVENESS_TIMEOUT and not holder.ended:
+            await asyncio.sleep(0.1)
+            if holder.last_request != last:
+                return True
+        return False
+
     async def post(self):
         try:
             useragent, key = self.decode_auth()
@@ -733,15 +786,22 @@ class ConnectHandler(HiveMindHttpHandler):
                 self.write({"error": "Missing authorization"})
                 return
 
-            was_local = key in self.registry
-            client = self.get_client(useragent, key)
-            if client is None:
-                self.set_status(403)
-                self.write({"error": "Invalid authorization"})
-                return
+            holder = self.registry.get(key)
+            while holder is not None and not await self.is_alive(holder):
+                if self.abandoned:
+                    return  # nobody would use the connection
+                LOG.info(f"{holder.peer} connects again, its silent connection ends")
+                holder.disconnect()
+                holder = self.registry.get(key)
 
-            if not was_local:
+            if holder is None:
+                client = self.get_client(useragent, key)
+                if client is None:
+                    self.set_status(403)
+                    self.write({"error": "Invalid authorization"})
+                    return
                 self.hm_protocol.handle_new_client(client)
+
             self.mark_connected(key)
             self.mark_affinity()
             self.write({"status": "Connected"})
@@ -759,17 +819,10 @@ class DisconnectHandler(HiveMindHttpHandler):
             if not key:
                 self.write({"error": "Missing authorization"})
                 return
-            if key in HiveMindHttpHandler.registry:
-                client = self.get_client(useragent, key)
+            client = self.registry.get(key)
+            if client is not None:
                 LOG.info(f"disconnecting client: {client.peer}")
-                # Drop the cached connection even if the protocol callback
-                # raises: a later /connect must run handle_new_client again
-                # (HELLO and the handshake offer), not find a connection
-                # whose Noise session is gone.
-                try:
-                    self.hm_protocol.handle_client_disconnected(client)
-                finally:
-                    self.clear_connected(key)
+                self.end_connection(key, client)
                 self.write({"status": "Disconnected"})
             elif self.is_connected(key):
                 # The client was connected on another replica. Clear the
@@ -800,6 +853,7 @@ class SendMessageHandler(HiveMindHttpHandler):
                 self.write({"error": "Client is not connected"})
                 return
 
+            self.registry.touch(key)
             client = self.reconnect_local_client(useragent, key)
             if client is None:
                 self.set_status(403)
@@ -881,6 +935,7 @@ class GetMessagesHandler(HiveMindHttpHandler):
                 self.write({"error": "Client is not connected"})
                 return
 
+            self.registry.touch(key)
             messages = self.drain_messages(key, is_bin=False)
             self.write({"status": "messages retrieved", "messages": messages})
         except Exception as e:
@@ -903,6 +958,7 @@ class GetBinMessagesHandler(HiveMindHttpHandler):
                 self.write({"error": "Client is not connected"})
                 return
 
+            self.registry.touch(key)
             messages = self.drain_messages(key, is_bin=True)
             self.write({"status": "messages retrieved", "b64_messages": messages})
         except Exception as e:
