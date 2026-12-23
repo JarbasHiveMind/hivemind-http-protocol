@@ -23,6 +23,7 @@ from ovos_utils.log import LOG
 from ovos_utils.xdg_utils import xdg_data_home
 from tornado import ioloop
 from tornado import web
+from tornado.httpserver import HTTPServer
 from tornado.platform.asyncio import AnyThreadEventLoopPolicy
 
 from hivemind_bus_client.message import HiveMessageType
@@ -91,6 +92,10 @@ def _redis_session_prefix_from_config(config: Dict[str, Any]) -> str:
     return f"{str(db_prefix).strip(':')}:hivemind-http"
 
 
+#: Seconds that ``stop()`` waits for the requests that still run.
+CLOSE_TIMEOUT = 2.0
+
+
 @dataclasses.dataclass
 class HiveMindHttpProtocol(NetworkProtocol):
     """
@@ -103,9 +108,53 @@ class HiveMindHttpProtocol(NetworkProtocol):
     hm_protocol: Optional[HiveMindListenerProtocol] = None
     callbacks: ClientCallbacks = dataclasses.field(default_factory=ClientCallbacks)
 
+    _loop: Optional[ioloop.IOLoop] = dataclasses.field(default=None, init=False, repr=False)
+    _server: Optional[HTTPServer] = dataclasses.field(default=None, init=False, repr=False)
+    _stopped: bool = dataclasses.field(default=False, init=False, repr=False)
+    _stop_lock: threading.Lock = dataclasses.field(
+        default_factory=threading.Lock, init=False, repr=False)
+
+    def stop(self) -> None:
+        """Close the port and each connection, then let ``run()`` return.
+
+        A client learns this at its next request, because HTTP has no way to
+        tell it. Safe from any thread, before ``run()``, and more than once.
+        """
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._stopped = True
+            loop = self._loop
+        if loop is not None:
+            loop.add_callback(self._close_all)
+
+    async def _close_all(self) -> None:
+        try:
+            self._server.stop()
+            try:
+                await asyncio.wait_for(self._server.close_all_connections(), CLOSE_TIMEOUT)
+            except asyncio.TimeoutError:
+                LOG.warning("some HTTP requests did not end before the stop")
+            registry = HiveMindHttpHandler.registry
+            for key, client in list(registry.clients.items()):
+                registry.pop(key)
+                # the core calls this at the end, and it would delete the
+                # redis session, which the client can use on another replica
+                client.disconnect = lambda *args, **kwargs: None
+                try:
+                    self.hm_protocol.handle_client_disconnected(client)
+                except Exception:
+                    LOG.exception(f"disconnect callbacks failed for {client.peer}")
+        finally:
+            ioloop.IOLoop.current().stop()
+
     def run(self):
         LOG.debug(f"HTTP server config: {self.config}")
         asyncio.set_event_loop_policy(AnyThreadEventLoopPolicy())
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._loop = ioloop.IOLoop.current()
         HiveMindHttpHandler.hm_protocol = self.hm_protocol
         # TRANSPORT-1 §4 retention bound. Operator-tunable because the right
         # ceiling depends on how long a satellite may legitimately go quiet.
@@ -139,13 +188,14 @@ class HiveMindHttpProtocol(NetworkProtocol):
             LOG.debug("Using SSL certificate at " + cert_file)
             ssl_options = {"certfile": cert_file, "keyfile": key_file}
             LOG.info(f"HTTPS listener started at port: {port}")
-            application.listen(port, host, ssl_options=ssl_options,
-                               max_body_size=MAX_REQUEST_BODY_BYTES)
+            self._server = application.listen(port, host, ssl_options=ssl_options,
+                                              max_body_size=MAX_REQUEST_BODY_BYTES)
         else:
             LOG.info(f"HTTP listener started at port: {port}")
-            application.listen(port, host, max_body_size=MAX_REQUEST_BODY_BYTES)
+            self._server = application.listen(
+                port, host, max_body_size=MAX_REQUEST_BODY_BYTES)
 
-        ioloop.IOLoop.current().start()
+        self._loop.start()
 
     @staticmethod
     def create_self_signed_cert(

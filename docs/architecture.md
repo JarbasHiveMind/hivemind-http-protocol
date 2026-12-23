@@ -24,6 +24,13 @@ are held in the queue until the client polls `/get_messages` or
 This model adds latency proportional to the polling interval, but works in
 environments where long-lived connections are blocked.
 
+## Stop
+
+`HiveMindHttpProtocol.stop()` ends `run()`. It closes the port, gives the requests that run
+2 seconds to end, and reports each client to `hivemind-core` as disconnected. HTTP cannot tell
+an idle client: the client sees the closed port at its next request. A session in Redis stays,
+so the client can continue on another replica.
+
 ## Session state
 
 The default session backend is `memory`, which stores connected clients and
