@@ -5,9 +5,12 @@ what matters is that it parses as a certificate, that its private key is not
 readable by anyone else on the box, and that two hosts do not produce the same
 serial.
 """
+import asyncio
 import os
+import socket
 import ssl
 import stat
+import threading
 
 import pytest
 from cryptography import x509
@@ -61,3 +64,35 @@ def test_serial_numbers_do_not_collide(tmp_path):
     assert max(serials) > 2 ** 32, (
         "serials are drawn from a range small enough to collide in practice"
     )
+
+
+@pytest.mark.parametrize("present, missing", [("crt", "key"), ("key", "crt")])
+def test_run_with_one_of_the_two_files_writes_nothing(tmp_path, present, missing):
+    """The file of the operator stays as it is, and the error names both files."""
+    own = tmp_path / f"probe.{present}"
+    own.write_bytes(b"the file of the operator")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    listener = HiveMindHttpProtocol(
+        config={"host": "127.0.0.1", "port": port, "ssl": True,
+                "cert_dir": str(tmp_path), "cert_name": "probe"})
+    errors = []
+
+    def run():
+        asyncio.set_event_loop(asyncio.new_event_loop())
+        try:
+            listener.run()
+        except Exception as e:
+            errors.append(e)
+
+    # on a daemon thread: run() does not return when the listener starts
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(5)
+
+    assert own.read_bytes() == b"the file of the operator"
+    assert [f.name for f in tmp_path.iterdir()] == [own.name]
+    assert isinstance(errors[0], FileNotFoundError)
+    assert str(own) in str(errors[0])
+    assert str(tmp_path / f"probe.{missing}") in str(errors[0])
