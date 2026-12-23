@@ -61,6 +61,8 @@ def listener():
     user = MagicMock()
     user.client_id = 7
     user.name = "e2e"
+    user.api_key = ACCESS_KEY
+    user.metadata = {}  # no pinned key
     user.allowed_types = []
     user.can_broadcast = True
     user.can_propagate = True
