@@ -24,13 +24,6 @@ are held in the queue until the client polls `/get_messages` or
 This model adds latency proportional to the polling interval, but works in
 environments where long-lived connections are blocked.
 
-## Stop
-
-`HiveMindHttpProtocol.stop()` ends `run()`. It closes the port, gives the requests that run
-2 seconds to end, and reports each client to `hivemind-core` as disconnected. HTTP cannot tell
-an idle client: the client sees the closed port at its next request. A session in Redis stays,
-so the client can continue on another replica.
-
 ## Session state
 
 The default session backend is `memory`, which stores connected clients and
@@ -98,6 +91,13 @@ copied here too, or the same gap reopens for that field.
 Identical to the WebSocket transport: set `ssl: true` in config. A self-signed
 cert is auto-generated if the key file does not exist. See
 [hivemind-websocket-protocol: TLS setup](https://github.com/JarbasHiveMind/hivemind-websocket-protocol/blob/dev/docs/operations.md#tls-setup).
+
+## Stop
+
+`HiveMindHttpProtocol.stop()` ends `run()`. It closes the port, gives the requests that run
+2 seconds to end, and reports each client to `hivemind-core` as disconnected. HTTP cannot tell
+an idle client: the client sees the closed port at its next request. A session in Redis stays,
+so the client can continue on another replica.
 
 ## Authoring a transport plugin
 

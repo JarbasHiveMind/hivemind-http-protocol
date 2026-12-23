@@ -10,7 +10,8 @@ from unittest.mock import MagicMock
 import pytest
 
 import hivemind_http_protocol
-from hivemind_http_protocol import HiveMindHttpHandler, HiveMindHttpProtocol
+from hivemind_http_protocol import (ConnectHandler, HiveMindHttpHandler,
+                                    HiveMindHttpProtocol)
 
 
 @pytest.fixture
@@ -28,6 +29,8 @@ def listener(monkeypatch):
     protocol = HiveMindHttpProtocol(
         config={"host": "127.0.0.1", "port": port}, hm_protocol=node)
     protocol.port = port
+    # another test module can leave its own node on this class
+    monkeypatch.setattr(ConnectHandler, "hm_protocol", node)
     yield protocol
     protocol.stop()
     HiveMindHttpHandler.redis_state = None
