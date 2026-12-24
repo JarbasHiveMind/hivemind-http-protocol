@@ -47,6 +47,8 @@ from hivemind_plugin_manager.protocols import ClientCallbacks
 from hivemind_plugin_manager.protocols import NetworkProtocol
 from poorman_handshake import PasswordHandShake
 
+from hivemind_http_protocol._self_signed import write_pair_once
+
 
 def _as_int(value: Any, default: int) -> int:
     try:
@@ -221,15 +223,7 @@ class HiveMindHttpProtocol(NetworkProtocol):
         key_path = join(cert_dir, key_file)
         makedirs(cert_dir, exist_ok=True)
 
-        if exists(cert_path) != exists(key_path):
-            present, missing = ((cert_path, key_path) if exists(cert_path)
-                                else (key_path, cert_path))
-            raise FileNotFoundError(
-                f"{present} exists, but {missing} does not. Add the missing "
-                f"file, or move the other one away to get a new self-signed "
-                f"certificate.")
-
-        if not exists(cert_path):
+        def generate() -> Tuple[bytes, bytes]:
             LOG.info("Generating self-signed SSL certificate")
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
@@ -258,19 +252,13 @@ class HiveMindHttpProtocol(NetworkProtocol):
                 .sign(key, hashes.SHA256())
             )
 
-            with open(cert_path, "wb") as f:
-                f.write(cert.public_bytes(serialization.Encoding.PEM))
-            # The private key is written before it is chmod-ed anywhere else,
-            # so the mode is set at creation rather than after: a key that is
-            # world-readable for even an instant is world-readable.
-            with open(os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
-                      "wb") as f:
-                f.write(key.private_bytes(
-                    encoding=serialization.Encoding.PEM,
-                    format=serialization.PrivateFormat.TraditionalOpenSSL,
-                    encryption_algorithm=serialization.NoEncryption(),
-                ))
+            return cert.public_bytes(serialization.Encoding.PEM), key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.TraditionalOpenSSL,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
 
+        write_pair_once(cert_path, key_path, generate)
         return cert_path, key_path
 
 
