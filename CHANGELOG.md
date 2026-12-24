@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.23a1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.23a1) (2026-12-24)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.22a1...0.0.23a1)
+
+**Merged pull requests:**
+
+- fix: do not overwrite an existing TLS file with a self-signed one [\#80](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/80) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.0.22a1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.22a1) (2026-12-22)
 
 [Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.21a3...0.0.22a1)
