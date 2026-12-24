@@ -213,7 +213,6 @@ def weak_row(listener):
         yield
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="hivemind-http-protocol#87")
 def test_connect_tells_the_satellite_that_its_stored_password_is_weak(listener, weak_row):
     base, _ = listener
     refused = _request(base, "POST", "/connect", key="weak-key")
@@ -222,7 +221,6 @@ def test_connect_tells_the_satellite_that_its_stored_password_is_weak(listener, 
     assert _request(base, "POST", "/connect") == (200, {"status": "Connected"})
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="hivemind-http-protocol#87")
 def test_send_message_on_another_replica_gives_the_same_reason(listener, weak_row):
     base, _ = listener
     # with the Redis backend the session can be known here while the

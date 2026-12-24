@@ -85,6 +85,17 @@ available port) for the HTTP transport to avoid conflicts when running both:
 }
 ```
 
+## A satellite is refused for a weak password
+
+The server refuses a client when the password that it stores for that client is easy to guess. `/connect` answers `403` with `{"error": "password below strength policy"}`. The log of the server names the client. A new attempt with the same password gets the same answer.
+
+`hivemind-core` has no command that changes a password, so replace the client:
+
+1. Find the ID of the client with `hivemind-core list-clients`.
+2. Run `hivemind-core delete-client <id>`.
+3. Run `hivemind-core add-client --name <name> --access-key <access key> --allow <message type>` with the same access key. Without `--password`, the command makes a strong password and prints it. Repeat `--allow` for each message type of the old client, and set its other permissions again.
+4. Store the new password on the satellite, then start the satellite again.
+
 ## Authoring a transport plugin
 
 See [hivemind-websocket-protocol: authoring a transport plugin](https://github.com/JarbasHiveMind/hivemind-websocket-protocol/blob/dev/docs/architecture.md#authoring-a-transport-plugin)

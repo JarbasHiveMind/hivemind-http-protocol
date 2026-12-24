@@ -31,6 +31,7 @@ Register a client session on the server.
 - `200 OK` with an error body: `{"error": "Missing authorization"}` — the handler
   writes the error without setting a status, so the code stays 200
 - `403 Forbidden`: `{"error": "Invalid authorization"}` when the access key is not known.
+- `403 Forbidden`: `{"error": "password below strength policy"}` when the password that the server stores for this access key is too weak. See [the correction](operations.md#a-satellite-is-refused-for-a-weak-password).
 - `500 Internal Server Error`: `{"error": "Connection failed"}`
 
 ---
@@ -66,6 +67,7 @@ Send a HiveMessage to the server.
 - `400 Bad Request`: `{"error": "Missing message"}`
 - `400 Bad Request`: `{"error": "Malformed binary frame"}` — `binary` was set but `message` is not valid base64.
 - `403 Forbidden`: `{"error": "Invalid authorization"}`
+- `403 Forbidden`: `{"error": "password below strength policy"}`, as for `/connect`.
 - `409 Conflict`: `{"error": "Client is not connected"}` when `/connect` was not called first or the session was dropped; call `/connect` again.
 - `409 Conflict`: `{"error": "No Noise session; reconnect and handshake"}` — a binary frame arrived on a connection that has no Noise session (the listener restarted, or the session was dropped); call `/connect` again and redo the handshake.
 - `500 Internal Server Error`: `{"error": "Message sending failed"}`
