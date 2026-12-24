@@ -17,7 +17,7 @@ starts the `IOLoop`.
 ## Polling model
 
 Unlike the WebSocket transport, HTTP connections are not persistent. The server
-maintains an in-memory per-client message queue. Outbound messages (server to client)
+maintains a per-client message queue. Outbound messages (server to client)
 are held in the queue until the client polls `/get_messages` or
 `/get_binary_messages`. The client must `/connect` before sending or polling.
 
@@ -34,9 +34,13 @@ check only when `/connect` arrives:
 - The old connection sent no request for 6 seconds: it is dead. The server ends
   it, drops its queued messages, and starts a new handshake.
 - The old connection sent a request in the last 6 seconds: `/connect` waits
-  until the old connection is silent for 6 seconds. A client sends no other
-  request while it waits for `/connect`. If a request arrives during the wait,
-  another client is thus alive, and the server keeps the old connection.
+  until the old connection is silent for 6 seconds. If a poll or a
+  `/send_message` with the same access key arrives during the wait, the server
+  keeps the old connection, and `/connect` starts no handshake.
+
+The server cannot see who sent the request that arrives during the wait. It can
+come from another client, or from the satellite that waits. A satellite must
+thus send no other request until `/connect` answers.
 
 A satellite that returns keeps its session when it sends the same `session_id`
 as before.
@@ -46,11 +50,14 @@ Keep `LIVENESS_TIMEOUT` longer than the slowest poll interval that
 [Operations](operations.md#polling-interval) permits.
 
 Do not use one access key for two clients. The server cannot tell their
-requests apart, so the second client gets no handshake and takes messages of
-the first one.
+requests apart. While the first client polls, the second one gets no handshake
+and takes messages of the first one. When the first client is silent for 6
+seconds, a `/connect` of the second one ends the first connection.
 
-With the Redis backend, a replica can do this check only for the connections
-that it holds.
+With the Redis backend, each replica does this check for the connections that it
+holds, and it knows only the requests that it received itself. If the polls of a
+client reach another replica, its connection looks dead, and a `/connect` can end
+it. This check thus needs sticky sessions with each backend.
 
 ## Session state
 
@@ -59,11 +66,13 @@ pending replies inside the current process. That is suitable for one listener
 process, or for deployments where the reverse proxy pins every HTTP session to
 the same replica. The server emits `X-HiveMind-HTTP-Replica`,
 `X-HiveMind-HTTP-Session-Backend`, and a `hivemind_http_replica` cookie so a
-proxy can route stickily when desired.
+proxy can route each client to one replica.
 
 For horizontally scaled listeners, configure `session_backend: redis`. Redis
-stores the connected flag and pending text/binary reply queues, so `/send_message`
-and `/get_messages` may land on different replicas without losing replies.
+stores the connected flag and pending text/binary reply queues, so a poll that
+reaches another replica still gets the replies. The Noise session and the time
+of the last request stay in one replica, so a client must still
+[reach the same replica](operations.md#multi-replica-deployments).
 
 ### Retention bound
 
@@ -126,7 +135,7 @@ exists, the listener does not start, and the log names both paths. See
 `HiveMindHttpProtocol.stop()` ends `run()`. It closes the port, gives the requests that run
 2 seconds to end, and reports each client to `hivemind-core` as disconnected. HTTP cannot tell
 an idle client: the client sees the closed port at its next request. A session in Redis stays,
-so the client can continue on another replica.
+so the next poll can reach another replica. The client must then handshake again.
 
 ## Authoring a transport plugin
 

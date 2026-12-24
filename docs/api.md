@@ -5,8 +5,10 @@ The value is Base64-encoded `useragent:access_key`.
 
 Responses include `X-HiveMind-HTTP-Replica` and
 `X-HiveMind-HTTP-Session-Backend` headers. With the default in-memory session
-backend, clients or reverse proxies should keep one HTTP session on the same
-replica. Redis-backed session state removes that requirement.
+backend, clients or reverse proxies must keep one HTTP session on the same
+replica. Redis-backed session state shares the replies between replicas, but a
+client must still reach one replica for the life of its session. See
+[Operations](operations.md#multi-replica-deployments).
 
 ## Authentication
 
@@ -37,13 +39,16 @@ After a reboot, a client does these steps:
 1. Call `/connect`. The answer can take 6 seconds, because the server first
    makes sure that the old connection is dead. Set the timeout of this request
    to 10 seconds or more. Send no other request with the same access key until
-   the answer arrives.
-2. Poll `/get_messages` for the handshake messages, and do the handshake. The
-   server ended the old connection and dropped its messages.
+   the answer arrives. A poll during the wait keeps the old connection. If you
+   send more `/connect` requests during the wait, the waits add up: 6 seconds
+   for each request.
+2. Poll `/get_messages` for the handshake messages, and do the handshake. If
+   the old connection was dead, the server ended it and dropped its messages.
 3. Poll `/get_binary_messages`. After the handshake, all messages arrive there.
 
 `Connected` does not mean that you have a new connection. If no handshake message
-arrives in 30 seconds, another client uses the access key.
+arrives in 30 seconds, stop all requests and do the steps again from step 1. If
+that fails too, look for a second client that uses the same access key.
 
 ---
 
@@ -77,8 +82,8 @@ Send a HiveMessage to the server.
 - `400 Bad Request`: `{"error": "Missing message"}`
 - `400 Bad Request`: `{"error": "Malformed binary frame"}`. `binary` was set, but `message` is not valid base64.
 - `403 Forbidden`: `{"error": "Invalid authorization"}`
-- `409 Conflict`: `{"error": "Client is not connected"}` when `/connect` was not called first or the session was dropped. Call `/connect` again.
-- `409 Conflict`: `{"error": "No Noise session; reconnect and handshake"}`. A binary frame arrived on a connection that has no Noise session, because the server restarted or dropped the session. Call `/connect` again and redo the handshake.
+- `409 Conflict`: `{"error": "Client is not connected"}` when `/connect` was not called first, when the server dropped the session, or when a server with the memory backend restarted. Call `/connect` again and redo the handshake.
+- `409 Conflict`: `{"error": "No Noise session; reconnect and handshake"}`. A binary frame arrived before the handshake was complete. With the Redis backend, the cause can also be a restart of the server, or a request that reached another replica than the handshake did. Call `/connect` again and redo the handshake.
 - `500 Internal Server Error`: `{"error": "Message sending failed"}`
 
 Request bodies are capped at 1 MiB. A Noise transport frame carries at most 65000 bytes of plaintext, so larger messages arrive as several frames and no single request needs more.
