@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 from os import makedirs
-from os.path import exists, join
+from os.path import join
 from socket import gethostname
 from typing import Any, Deque, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote
@@ -181,10 +181,8 @@ class HiveMindHttpProtocol(NetworkProtocol):
         ]
         application = web.Application(routes)
         if ssl:
-            cert_file = f"{cert_dir}/{cert_name}.crt"
-            key_file = f"{cert_dir}/{cert_name}.key"
-            if not (exists(cert_file) and exists(key_file)):
-                cert_file, key_file = self.create_self_signed_cert(cert_dir, cert_name)
+            cert_file, key_file = self.create_self_signed_cert(
+                cert_dir, cert_name)
             LOG.debug("Using SSL key at " + key_file)
             LOG.debug("Using SSL certificate at " + cert_file)
             ssl_options = {"certfile": cert_file, "keyfile": key_file}

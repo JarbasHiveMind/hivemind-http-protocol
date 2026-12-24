@@ -9,10 +9,11 @@ import ssl
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from hivemind_http_protocol import HiveMindHttpProtocol
+from hivemind_http_protocol import HiveMindHttpProtocol, _self_signed
 
 fork = pytest.mark.skipif(sys.platform == "win32", reason="uses fork")
 
@@ -116,3 +117,73 @@ def test_two_files_of_the_operator_get_no_lock_file(tmp_path):
     _create(tmp_path)
 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["other", "own.crt", "own.key"]
+
+
+@pytest.fixture
+def links(tmp_path):
+    """Two links to a pair in another folder, as certbot makes them."""
+    store, own = tmp_path / "store", tmp_path / "own"
+    _create(store)
+    own.mkdir()
+    for name in ("own.crt", "own.key"):
+        (own / name).symlink_to(store / name)
+    yield store, own
+    if store.exists():
+        store.chmod(0o755)
+
+
+def _assert_only_the_links(own):
+    assert sorted(p.name for p in own.iterdir()) == ["own.crt", "own.key"]
+    assert all(p.is_symlink() for p in own.iterdir())
+
+
+@fork
+def test_links_to_a_missing_folder_stay(links, tmp_path):
+    store, own = links
+    store.rename(tmp_path / "not mounted")
+
+    with pytest.raises(FileNotFoundError, match="own.crt, a link to .*store"):
+        _create(own)
+
+    _assert_only_the_links(own)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0,
+                    reason="this user can read each folder")
+def test_links_to_a_folder_that_can_not_be_read_stay(links):
+    store, own = links
+    store.chmod(0)
+
+    with pytest.raises(PermissionError, match="own.crt, a link to .*store"):
+        _create(own)
+
+    _assert_only_the_links(own)
+
+
+@fork
+def test_a_link_to_a_missing_key_stays(links):
+    store, own = links
+    (store / "own.key").unlink()
+
+    with pytest.raises(FileNotFoundError, match="own.key, a link to .*store"):
+        _create(own)
+
+    _assert_only_the_links(own)
+
+
+@fork
+def test_a_long_wait_for_the_lock_is_logged(tmp_path):
+    import fcntl
+    warned = threading.Event()
+    with open(tmp_path / "own.lock", "ab") as holder, \
+            patch.object(_self_signed, "WAIT_WARNING_DELAY", 0.1), \
+            patch.object(_self_signed, "LOG") as log:
+        log.warning.side_effect = lambda message: warned.set()
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        thread = threading.Thread(target=_create, args=(tmp_path,))
+        thread.start()
+        assert warned.wait(30)
+        assert "own.lock" in log.warning.call_args.args[0]
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        thread.join(30)
+    assert (tmp_path / "own.crt").exists()
