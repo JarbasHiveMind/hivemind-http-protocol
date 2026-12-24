@@ -67,7 +67,7 @@ Send a HiveMessage to the server.
 - `400 Bad Request`: `{"error": "Missing message"}`
 - `400 Bad Request`: `{"error": "Malformed binary frame"}` — `binary` was set but `message` is not valid base64.
 - `403 Forbidden`: `{"error": "Invalid authorization"}`
-- `403 Forbidden`: `{"error": "password below strength policy"}`, as for `/connect`.
+- `403 Forbidden`: `{"error": "password below strength policy"}`, as for `/connect`. Only the Redis backend gives this answer here, when `/connect` ran on another replica.
 - `409 Conflict`: `{"error": "Client is not connected"}` when `/connect` was not called first or the session was dropped; call `/connect` again.
 - `409 Conflict`: `{"error": "No Noise session; reconnect and handshake"}` — a binary frame arrived on a connection that has no Noise session (the listener restarted, or the session was dropped); call `/connect` again and redo the handshake.
 - `500 Internal Server Error`: `{"error": "Message sending failed"}`
