@@ -93,6 +93,13 @@ cert is auto-generated if neither file exists. If only one of the two files
 exists, the listener does not start, and the log names both paths. See
 [hivemind-websocket-protocol: TLS setup](https://github.com/JarbasHiveMind/hivemind-websocket-protocol/blob/dev/docs/operations.md#tls-setup).
 
+## Stop
+
+`HiveMindHttpProtocol.stop()` ends `run()`. It closes the port, gives the requests that run
+2 seconds to end, and reports each client to `hivemind-core` as disconnected. HTTP cannot tell
+an idle client: the client sees the closed port at its next request. A session in Redis stays,
+so the client can continue on another replica.
+
 ## Authoring a transport plugin
 
 See [hivemind-websocket-protocol: authoring a transport plugin](https://github.com/JarbasHiveMind/hivemind-websocket-protocol/blob/dev/docs/architecture.md#authoring-a-transport-plugin)
