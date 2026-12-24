@@ -24,6 +24,7 @@ from tornado.ioloop import IOLoop
 
 from hivemind_http_protocol import (LIVENESS_TIMEOUT, HiveMindHttpHandler,
                                     HiveMindHttpProtocol)
+from test_conn_nonce_persistence import _redis_state
 
 PASSWORD = "returning-horse-battery-staple-92"
 UTTERANCE = "recognizer_loop:utterance"
@@ -74,6 +75,14 @@ def server(monkeypatch):
         builder.stop_all()
         for name, value in saved.items():
             setattr(HiveMindHttpHandler, name, value)
+
+
+@pytest.fixture
+def redis_server(server):
+    """``server`` with the Redis session backend, on a stand-in for Redis."""
+    HiveMindHttpHandler.redis_state = _redis_state()  # server restores it
+    HiveMindHttpHandler.session_backend = "redis"
+    return server
 
 
 @pytest.fixture
@@ -217,3 +226,51 @@ def test_a_crash_in_the_handshake_counts_as_one_failure(server, boot):
         _post(kitchen, "/disconnect")
 
     failure.assert_called_once_with(connection)
+
+
+@pytest.mark.parametrize("ended_by", ["return", "/disconnect"])
+def test_the_end_of_a_connection_clears_its_redis_session(redis_server, boot, ended_by):
+    """A frame that stays in Redis breaks the handshake of the next connection."""
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    request = _ask(redis_server, kitchen, "before")
+    _lose_power(kitchen)
+    redis_server.emit_on_bus(request.reply("speak", {"utterance": "nobody polls this"}))
+    if ended_by == "/disconnect":
+        assert _post(kitchen, "/disconnect") == {"status": "Disconnected"}
+        assert not HiveMindHttpHandler.redis_state.is_connected("kitchen-key")
+
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+
+    _ask(redis_server, kitchen, "after")
+    assert kitchen.heard == ["answer to after"]
+
+
+@pytest.mark.parametrize("ended_by", ["return", "/disconnect"])
+def test_a_failed_redis_call_does_not_leave_a_dead_client_in_the_core(
+        redis_server, boot, ended_by):
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    before = _ask(redis_server, kitchen, "before")
+    _lose_power(kitchen)
+
+    redis = HiveMindHttpHandler.redis_state
+    with patch.object(redis, "disconnect", side_effect=ConnectionError) as failed:
+        if ended_by == "/disconnect":
+            assert _post(kitchen, "/disconnect") == {"error": "Disconnection failed"}
+            assert before.context["source"] not in redis_server.hm_protocol.clients
+        else:
+            assert _post(kitchen, "/connect") == {"status": "Connected"}
+    failed.assert_called_once()
+    _post(kitchen, "/disconnect")
+
+    kitchen = boot("kitchen")
+    kitchen.connect(handshake_max_retries=0)
+    after = _ask(redis_server, kitchen, "after")
+    assert after.context["source"] == before.context["source"]
+    redis_server.emit_on_bus(before.reply("speak", {"utterance": "late answer"}))
+    deadline = time.monotonic() + 10
+    while "late answer" not in kitchen.heard and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert kitchen.heard == ["answer to after", "late answer"]

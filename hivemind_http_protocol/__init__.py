@@ -665,9 +665,9 @@ class HiveMindHttpHandler(web.RequestHandler):
         self.set_header("X-HiveMind-HTTP-Session-Backend", self.session_backend)
 
     def mark_affinity(self):
-        # Reverse proxies can use this cookie for sticky-session routing when
-        # the memory backend is used. Redis-backed deployments do not need it,
-        # but the header still makes routing visible during troubleshooting.
+        # Reverse proxies can use this cookie for sticky-session routing. The
+        # Noise session and the time of the last request stay in one replica
+        # with each session backend.
         self.set_cookie(
             "hivemind_http_replica",
             self.replica_id,
@@ -690,9 +690,11 @@ class HiveMindHttpHandler(web.RequestHandler):
         # the core raises, a later /connect must still run handle_new_client.
         if not self.registry.release(key, client):
             return
-        if self.redis_state is not None:
-            self.redis_state.disconnect(key)
-        self.hm_protocol.handle_client_disconnected(client)
+        try:
+            if self.redis_state is not None:
+                self.redis_state.disconnect(key)
+        finally:
+            self.hm_protocol.handle_client_disconnected(client)
 
     def is_connected(self, key: str) -> bool:
         if key in self.registry:
@@ -830,9 +832,10 @@ class ConnectHandler(HiveMindHttpHandler):
     async def is_alive(self, holder: HiveMindClientConnection) -> bool:
         """Wait for a sign of life of the connection that holds the key.
 
-        A client that waits for the answer to its /connect sends no other
-        request, so a request that arrives meanwhile comes from another live
-        client. A connection that was silent long enough needs no wait.
+        A request that arrives during the wait is a sign of life. It comes
+        from another client or, against the rule of docs/api.md, from the one
+        that waits: a late poll of its own also keeps the old connection. A
+        connection that was silent long enough needs no wait.
         """
         last = holder.last_request
         while time.monotonic() - last < LIVENESS_TIMEOUT and not holder.ended:
@@ -937,9 +940,9 @@ class SendMessageHandler(HiveMindHttpHandler):
             binary = self.get_argument("binary", "").strip().lower() in BINARY_FLAG_VALUES
             if binary:
                 if getattr(client, "noise_transport", None) is None:
-                    # A frame with nothing to decrypt it: the session was
-                    # lost (a restart on the memory backend, a dropped
-                    # session), so the client must handshake again.
+                    # A frame with nothing to decrypt it: the handshake is
+                    # not complete or, with the redis backend, another
+                    # replica or an earlier process holds the Noise session.
                     self.set_status(409)
                     self.write({"error": "No Noise session; reconnect and handshake"})
                     return
