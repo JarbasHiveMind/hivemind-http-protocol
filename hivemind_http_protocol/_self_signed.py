@@ -51,23 +51,38 @@ def write_pair_once(cert_path: str, key_path: str,
         FileNotFoundError: only one of the two files exists. Nothing is
             written: a new pair would replace the file of the operator.
     """
+    new_cert, new_key = cert_path + ".new", key_path + ".new"
+
+    def one_of_the_operator() -> bool:
+        # The renames below give the key its name first, and the new
+        # certificate exists until it has its name. So the order of these
+        # checks makes the answer safe without the lock.
+        if exists(cert_path):
+            return not exists(key_path)
+        return exists(key_path) and not exists(new_cert) and not exists(cert_path)
+
+    def error() -> FileNotFoundError:
+        present, missing = ((cert_path, key_path) if exists(cert_path)
+                            else (key_path, cert_path))
+        return FileNotFoundError(
+            f"{present} exists, but {missing} does not. Add the missing "
+            f"file, or move the other one away to get a new self-signed "
+            f"certificate.")
+
     if exists(cert_path) and exists(key_path):
         return
-    new_cert, new_key = cert_path + ".new", key_path + ".new"
+    if one_of_the_operator():
+        raise error()
     with _locked(splitext(cert_path)[0] + ".lock"):
         if exists(cert_path) and exists(key_path):
             return  # another process wrote them
-        if exists(cert_path) or exists(key_path):
-            if exists(key_path) and exists(new_cert) and _is_pair(new_cert, key_path):
-                # a process was killed between the two renames below
-                os.replace(new_cert, cert_path)
-                return
-            present, missing = ((cert_path, key_path) if exists(cert_path)
-                                else (key_path, cert_path))
-            raise FileNotFoundError(
-                f"{present} exists, but {missing} does not. Add the missing "
-                f"file, or move the other one away to get a new self-signed "
-                f"certificate.")
+        if one_of_the_operator():
+            raise error()
+        if exists(key_path):  # a process was killed between the two renames
+            if not _is_pair(new_cert, key_path):
+                raise error()
+            os.replace(new_cert, cert_path)
+            return
         cert, key = generate()
         with open(new_cert, "wb") as f:
             f.write(cert)
