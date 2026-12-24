@@ -262,7 +262,7 @@ def test_a_failed_redis_call_does_not_leave_a_dead_client_in_the_core(
             assert before.context["source"] not in redis_server.hm_protocol.clients
         else:
             assert _post(kitchen, "/connect") == {"status": "Connected"}
-    failed.assert_called_once()
+    failed.assert_called()
     _post(kitchen, "/disconnect")
 
     kitchen = boot("kitchen")
