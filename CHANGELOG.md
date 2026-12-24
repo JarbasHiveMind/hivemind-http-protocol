@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.25a1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.25a1) (2026-12-24)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.24a1...0.0.25a1)
+
+**Merged pull requests:**
+
+- fix: write the self-signed certificate and its key as one pair [\#90](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/90) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.0.24a1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.24a1) (2026-12-24)
 
 [Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.23a1...0.0.24a1)
