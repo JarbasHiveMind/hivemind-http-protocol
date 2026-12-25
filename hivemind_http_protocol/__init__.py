@@ -45,7 +45,7 @@ from hivemind_core.protocol import (
 )
 from hivemind_plugin_manager.protocols import ClientCallbacks
 from hivemind_plugin_manager.protocols import NetworkProtocol
-from poorman_handshake import PasswordHandShake
+from poorman_handshake import PasswordHandShake, WeakPasswordError
 
 from hivemind_http_protocol._self_signed import write_pair_once
 
@@ -672,6 +672,11 @@ class HiveMindHttpHandler(web.RequestHandler):
         queue = self.registry.messages_bin(key) if is_bin else self.registry.messages(key)
         return queue.drain()
 
+    def refuse_weak_password(self) -> None:
+        self.set_status(403)
+        # the close reason of hivemind-websocket-protocol for the same refusal
+        self.write({"error": "password below strength policy"})
+
     def reconnect_local_client(self, useragent: str, key: str) -> Optional[HiveMindClientConnection]:
         was_local = key in self.registry
         client = self.get_client(useragent, key)
@@ -748,7 +753,12 @@ class HiveMindHttpHandler(web.RequestHandler):
         client.is_admin = user.is_admin
         if user.password:
             # pre-shared password to derive aes_key
-            client.pswd_handshake = PasswordHandShake(user.password, min_bits=runtime_password_min_bits())
+            try:
+                client.pswd_handshake = PasswordHandShake(user.password, min_bits=runtime_password_min_bits())
+            except WeakPasswordError as error:
+                LOG.warning(f"refusing {client.name}: its stored password "
+                            f"fails the strength policy ({error})")
+                raise
 
         client.node_type = HiveMindNodeType.NODE  # TODO . placeholder
 
@@ -793,6 +803,8 @@ class ConnectHandler(HiveMindHttpHandler):
             self.mark_connected(key)
             self.mark_affinity()
             self.write({"status": "Connected"})
+        except WeakPasswordError:
+            self.refuse_weak_password()
         except Exception as e:
             LOG.error(f"Connection failed: {e}")
             self.set_status(500)
@@ -906,6 +918,8 @@ class SendMessageHandler(HiveMindHttpHandler):
             self.hm_protocol.handle_message(message, client)
 
             self.write({"status": "message sent"})
+        except WeakPasswordError:
+            self.refuse_weak_password()
         except Exception as e:
             # the exception text can carry the payload (a decode error
             # quotes the offending bytes); the type is what an operator needs

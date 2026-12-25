@@ -198,3 +198,33 @@ def test_sending_before_connecting_is_refused_with_409(listener):
     base, _ = listener
     assert _request(base, "POST", "/send_message") == (
         409, {"error": "Client is not connected"})
+
+
+@pytest.fixture
+def weak_row(listener):
+    """A second satellite, whose stored password fails the strength policy."""
+    _, proto = listener
+    strong = proto.db.get_client_by_api_key(ACCESS_KEY)
+    weak = MagicMock(client_id=8, api_key="weak-key", metadata={}, allowed_types=[],
+                     is_admin=False, password="123456")
+    weak.name = "weak"
+    rows = {ACCESS_KEY: strong, "weak-key": weak}
+    with patch.object(proto.db, "get_client_by_api_key", side_effect=rows.get):
+        yield
+
+
+def test_connect_tells_the_satellite_that_its_stored_password_is_weak(listener, weak_row):
+    base, _ = listener
+    refused = _request(base, "POST", "/connect", key="weak-key")
+    assert refused == (403, {"error": "password below strength policy"})
+    # the other satellite is not affected
+    assert _request(base, "POST", "/connect") == (200, {"status": "Connected"})
+
+
+def test_send_message_on_another_replica_gives_the_same_reason(listener, weak_row):
+    base, _ = listener
+    # with the Redis backend the session can be known here while the
+    # connection was built on another replica, so this request builds it
+    with patch.object(HiveMindHttpHandler, "is_connected", return_value=True):
+        refused = _request(base, "POST", "/send_message", key="weak-key")
+    assert refused == (403, {"error": "password below strength policy"})
