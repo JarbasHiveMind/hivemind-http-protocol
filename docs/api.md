@@ -78,7 +78,7 @@ An empty access key gives `Missing authorization` with status 200.
 What to do:
 
 - **403**: the client database does not have the access key. For an unknown key the listener reads the database again, at most one time each second. A client that you add while the server runs can thus connect.
-- **`buffered`**: the frame is one part of a large message. hivemind-core gets the message with its last part.
+- **`buffered`**: the frame is one part of a large message. hivemind-core gets that message with its last part. The listener gives the same answer when hivemind-core drops a message that it cannot read. The server log reports a dropped message. Above a limit of such messages in one time window, the log gives only their count.
 - **`Client is not connected`**: call `/connect` and do the handshake.
 - **`No Noise session`**: this listener has no handshake for the client. Call `/disconnect`, then `/connect`, and do the handshake.
 - **500**: the server log gives the cause. An `authorization` value that does not decode to `useragent:access_key` gives this status. A stored password below the strength policy of hivemind-core does too ([#87](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/87)).
