@@ -55,7 +55,9 @@ It uses `queue_ttl_s`.
 The `redis` backend shares some state between replicas: the connected flag, the reply queues and the connection nonce.
 It does not share the Noise session.
 The replica that did the handshake is the only one that can read the frames of the client.
-With both backends, all requests of one client must thus reach the same replica.
+With the `memory` backend, all requests of one client must thus reach the same replica.
+With the `redis` backend, each replica can answer a poll.
+`/connect`, `/send_message` and `/disconnect` of one client must still reach the same replica.
 
 Configure the reverse proxy for this.
 `HiveMindHTTPClient` does not keep cookies, so do not route it by the `hivemind_http_replica` cookie.

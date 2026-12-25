@@ -13,7 +13,7 @@ hivemind-core loads it by the entry point `hivemind-http-plugin` in the group `h
 | `tests/` | Unit and handler tests |
 | `tests/e2e/` | Tests against a real HTTP listener, and the `hivescope` smoke test |
 | `docs/` | User pages. `docs/check_examples.py` compares their tables with the code |
-| `.github/workflows/` | Callers of the OpenVoiceOS/gh-automations workflows |
+| `.github/workflows/` | Callers of the OpenVoiceOS/gh-automations workflows, and `conventional-label.yml`, which labels pull requests |
 
 ## Commands
 

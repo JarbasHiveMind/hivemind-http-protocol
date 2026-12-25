@@ -48,6 +48,7 @@ sequenceDiagram
 
 HTTP has no socket that lasts, so the listener keeps a `HiveMindClientConnection` in memory for each access key.
 The first `/connect` of a key makes it, and `/disconnect` or a disconnect from hivemind-core removes it.
+With the `redis` backend, a `/send_message` for a connected key also makes one, on a replica that has none for that key.
 
 - The connection name is `useragent::client_id::name`, with the id and the name from the client database.
 - These permission fields come from the database row: `allowed_types`, `can_broadcast`, `can_propagate`, `can_escalate`, `is_admin`.
