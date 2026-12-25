@@ -16,16 +16,45 @@ clients, poll `/get_messages` and `/get_binary_messages` every 1–5 seconds.
 Polling too frequently wastes resources; polling too slowly increases response
 latency.
 
+Poll at least every 5 seconds. After 6 seconds without a request, another client
+with the same access key can end the connection.
+
+`HiveMindHTTPClient` calls your message handlers in its polling thread. A handler
+that takes more than 6 seconds thus stops the polling for too long. Do slow work
+in another thread.
+
+## A satellite returns after a power loss
+
+The satellite connects again when its program starts and calls `connect()`. This
+takes about 10 seconds or less. You do not have to restart the server.
+
+If `connect()` fails with `timed out waiting for HiveMind handshake`, stop the
+program of the satellite and start it again. If it fails again, a second program
+can be using the same access key, for example another satellite with a copy of
+the settings. Each satellite needs its own access key. Stop the second program,
+or give it its own credentials:
+
+1. Run `hivemind-core add-client` on the server. It prints a new access key, a
+   new password and the node ID.
+2. Put the access key and the password in the settings of the second program.
+3. A new client can send no messages. Allow each message type that the program
+   sends. These two types permit voice questions, here for the node ID 5:
+   `hivemind-core allow-msg ovos.utterance.handle recognizer_loop:utterance 5`.
+4. Start the second program with its new settings. Then stop the satellite that
+   failed and start it again.
+
 ## Multi-replica deployments
 
 HTTP keeps a short-lived server session because replies are buffered until the
 client polls for them. With the default `memory` backend, all requests for one
-client must reach the same listener process. Use one of these options before
-benchmarking or running multiple HTTP listener replicas:
+client must reach the same listener process. Before you run multiple HTTP
+listener replicas:
 
 - enable sticky sessions in the reverse proxy using the
-  `hivemind_http_replica` cookie or `X-HiveMind-HTTP-Replica` header
-- configure Redis-backed HTTP session state
+  `hivemind_http_replica` cookie or `X-HiveMind-HTTP-Replica` header. Each
+  session backend needs this.
+- optional: configure Redis-backed HTTP session state, so that queued replies
+  stay when a replica stops
 
 Redis mode shares the connected flag and pending reply queues across replicas:
 
@@ -70,6 +99,9 @@ must therefore reach the same replica for the life of its session (the
 a frame routed to another replica is refused with `409 No Noise session`
 and the client has to handshake again. Redis mode still shares the connected
 flag and the reply queues; it does not make v3 sessions replica-independent.
+A replica also does not see the requests that another replica received. It can
+take a live client for dead, and then the next `/connect` with the same access
+key ends the connection of that client.
 
 ## Port selection
 
