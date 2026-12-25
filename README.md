@@ -1,74 +1,87 @@
 # hivemind-http-protocol
 
-REST/HTTP transport plugin for [hivemind-core](https://github.com/JarbasHiveMind/HiveMind-core).
+<!-- agent-hint
+covers: what the plugin does, the install, the server.json block, the config keys and a Python client example
+source: hivemind_http_protocol/__init__.py, hivemind_http_protocol/_self_signed.py, pyproject.toml
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/index.md
+-->
 
-An alternative to the default WebSocket transport. Clients use HTTP polling (POST to send,
-GET to receive) instead of a persistent WebSocket connection. Suitable for environments where
-long-lived TCP connections are not possible (firewalls, IoT gateways, HTTP-only proxies).
-
-## Where it fits
-
-```
-hivemind-core
-  └── hivemind-plugin-manager  (NetworkProtocolFactory loads plugins by entry-point)
-        └── hivemind-http-protocol  ← this repo
-              └── Tornado HTTP server (REST endpoints)
-```
-
-The plugin registers under the `hivemind.network.protocol` entry-point group as
-`hivemind-http-plugin`. It can run alongside the WebSocket transport if both are listed
-in the `network_protocol` config.
+This [hivemind-core](https://github.com/JarbasHiveMind/HiveMind-core) plugin adds an HTTP transport.
+A satellite sends each message in a `POST` request and gets the replies by polling.
+It holds no long-lived connection.
+Use it where such a connection is not possible, for example behind an HTTP-only proxy.
+For other cases, use the WebSocket transport of hivemind-core.
 
 ## Install
 
 ```bash
-pip install hivemind-http-protocol
+uv pip install --prerelease=allow hivemind-http-protocol
 ```
 
-## Quickstart
+Run this in the environment that runs hivemind-core.
+`--prerelease=allow` is necessary because the newest stable release, 0.0.1, uses port 5678 by default and does not read most of the keys below.
 
-Add to `~/.config/hivemind-core/server.json`:
+## Configuration
+
+hivemind-core reads `~/.config/hivemind-core/server.json`.
+Each key of `network_protocol` is one transport that starts.
+The key of this plugin is its entry point name, `hivemind-http-plugin`.
 
 ```json
 {
   "network_protocol": {
-    "module": "hivemind-http-plugin",
-    "hivemind-http-plugin": {
-      "host": "0.0.0.0",
-      "port": 5679
-    }
+    "hivemind-websocket-plugin": {"host": "0.0.0.0", "port": 5678},
+    "hivemind-http-plugin": {"host": "0.0.0.0", "port": 5679}
   }
 }
 ```
 
-Start hivemind-core:
+- A file with a `network_protocol` block starts only the transports in that block. For HTTP only, remove the WebSocket line.
+- When the file does not exist, the first `hivemind-core listen` writes it. The file then has the HTTP block if this package is installed.
+
+Start the server:
 
 ```bash
 hivemind-core listen
 ```
 
-### Running alongside WebSocket
+The log shows `HTTP listener started at port: 5679`.
 
-Both transports can run at the same time by configuring them both:
+These keys go in the `hivemind-http-plugin` block.
+A key in the file has priority over its environment variable.
 
-```json
-{
-  "network_protocol": {
-    "hivemind-websocket-plugin": {
-      "host": "0.0.0.0",
-      "port": 5678
-    },
-    "hivemind-http-plugin": {
-      "host": "0.0.0.0",
-      "port": 5679
-    }
-  }
-}
+| Key | Default | Environment variable | Effect |
+| :--- | :--- | :--- | :--- |
+| `host` | `0.0.0.0` | | Bind address. |
+| `port` | `5679` | | Listen port. |
+| `ssl` | `false` | | Serve HTTPS. See [TLS](docs/operations.md#tls). |
+| `cert_dir` | `<XDG data folder>/hivemind` | | Folder of the certificate and the key. |
+| `cert_name` | `hivemind` | | Base name of the `.crt` and `.key` files. |
+| `max_undelivered` | `256` | | `memory` backend: the frames that one queue holds. |
+| `undelivered_ttl` | `300` | | `memory` backend: the seconds without a poll before a queue is discarded. |
+| `session_backend` | `memory` | `HIVEMIND_HTTP_SESSION_BACKEND` | `memory` or `redis`. |
+| `replica_id` | host name | `HIVEMIND_HTTP_REPLICA_ID` | Name of this replica in the answers. |
+| `session_redis_url` | none | `HIVEMIND_HTTP_REDIS_URL`, `REDIS_URL` | `redis` backend: the Redis address. |
+| `redis_url` | none | | Second name for `session_redis_url`. |
+| `session_prefix` | `hivemind-http` | | `redis` backend: the prefix of the Redis keys. |
+| `session_ttl_s` | `3600` | | `redis` backend: the seconds that a session lasts without a poll or a queued frame. |
+| `queue_ttl_s` | `300` | | `redis` backend: the seconds that a queue lasts after the last frame enters it. |
+
+## Python client example
+
+The client is `HiveMindHTTPClient` from [hivemind-bus-client](https://github.com/JarbasHiveMind/hivemind-websocket-client).
+Install it on the satellite:
+
+```bash
+uv pip install --prerelease=allow hivemind-bus-client
 ```
 
-### Python client example
+`--prerelease=allow` is necessary because the newest stable release does not accept the `app_name` that the example uses.
 
-Add the client on the server first, and permit the message type that the example sends:
+Add the client on the server first.
+A client can send only the message types that you allow.
 
 ```bash
 hivemind-core add-client --name my-app --access-key my-access-key \
@@ -106,43 +119,20 @@ time.sleep(10)     # a background thread polls for replies
 client.disconnect()
 ```
 
-`identity` gives the application its own identity file, where the client keeps the server
-key. The TTS callback runs only if the server has a binary protocol that answers
-`speak:synth`, such as
-[hivemind-audio-binary-protocol](https://github.com/JarbasHiveMind/hivemind-audio-binary-protocol).
+- `identity` gives the application its own identity file. The client keeps the server key in it.
+- The TTS callback runs only if the server has a binary protocol that answers `speak:synth`, such as [hivemind-audio-binary-protocol](https://github.com/JarbasHiveMind/hivemind-audio-binary-protocol).
+- `emit()` raises `ConnectionAbortedError` if you did not call `connect()` first.
+- Call `disconnect()` before the program ends. See [known limits](docs/operations.md#known-limits).
 
-`emit()` raises `ConnectionAbortedError` if `connect()` was not called first, and the
-server answers a poll from an unconnected key with `{"error": "Client is not connected"}`.
+## Documentation
 
-## Configuration reference
+| Page | What you get there |
+| :--- | :--- |
+| [REST API](docs/api.md) | The five endpoints, their parameters and their answers. |
+| [Architecture](docs/architecture.md) | How the requests become a HiveMind session. |
+| [Operations](docs/operations.md) | TLS, queue limits, several replicas and known limits. |
+| [HiveMind docs: transports](https://jarbashivemind.github.io/HiveMind-community-docs/server/transports/) | How HTTP compares with the other transports. |
 
-| Key | Default | Description |
-|---|---|---|
-| `host` | `0.0.0.0` | Bind address. |
-| `port` | `5679` | Listen port. |
-| `ssl` | `false` | Enable TLS. |
-| `cert_dir` | `$XDG_DATA_HOME/hivemind` | Directory for TLS cert/key files. |
-| `cert_name` | `hivemind` | Base filename for cert and key. |
-| `max_undelivered` | `256` | Frames held per client between polls. The oldest is dropped when the cap is reached. |
-| `undelivered_ttl` | `300` | Seconds a client can stop polling before its held frames are discarded. Keep it at least ten times the poll interval: a later poll finds the queue gone, and under protocol v3 the client must reconnect. |
+## License
 
-## REST API
-
-Authentication uses an HTTP `authorization` parameter (not a header) containing
-a Base64-encoded `useragent:access_key` string.
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/connect` | POST | Register a client session. Parameters: `authorization`. |
-| `/disconnect` | POST | Remove a client session. Parameters: `authorization`. |
-| `/send_message` | POST | Send a HiveMessage. Parameters: `authorization`, `message`. |
-| `/get_messages` | GET | Poll for pending text messages. Parameters: `authorization`. |
-| `/get_binary_messages` | GET | Poll for pending binary messages (Base64-encoded). Parameters: `authorization`. |
-
-See [docs/api.md](docs/api.md) for full endpoint documentation.
-
-## Docs
-
-- [docs/api.md](docs/api.md): REST endpoint reference
-- [docs/architecture.md](docs/architecture.md): handler lifecycle, polling model, TLS
-- [docs/operations.md](docs/operations.md): authoring a transport plugin
+Apache-2.0. See [LICENSE.md](LICENSE.md).

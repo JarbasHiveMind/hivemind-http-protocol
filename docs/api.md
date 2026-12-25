@@ -1,125 +1,101 @@
-# REST API Reference
+# REST API
 
-All endpoints use HTTP `authorization` as a request parameter (not a header).
-The value is Base64-encoded `useragent:access_key`.
+<!-- agent-hint
+covers: the order of the calls, the five endpoints, their parameters, answers and headers
+source: hivemind_http_protocol/__init__.py
+generated: no
+verify: python3 docs/check_examples.py
+see: architecture.md
+-->
 
-Responses include `X-HiveMind-HTTP-Replica` and
-`X-HiveMind-HTTP-Session-Backend` headers. With the default in-memory session
-backend, clients or reverse proxies should keep one HTTP session on the same
-replica. Redis-backed session state removes that requirement.
+This page is for the author of an HTTP client.
+`HiveMindHTTPClient` from hivemind-bus-client makes all these calls for you.
 
-## Authentication
+## Order of the calls
 
-```
-authorization = base64("my-satellite:abc123apikey")
-```
+1. `POST /connect`. hivemind-core puts a HELLO frame and a HANDSHAKE frame in the queue of the client.
+2. Poll `GET /get_messages` and do the Noise handshake. Send each of your handshake messages with `POST /send_message`, as text. The [protocol specification](https://jarbashivemind.github.io/HiveMind-community-docs/developers/protocol-spec/) describes the handshake.
+3. After the handshake, each frame in the two directions is a Noise transport frame. Send each one with `binary=1`. Read the replies from `GET /get_binary_messages`.
+4. `POST /disconnect` before the client ends.
 
-The `useragent` is the client's display name. The `access_key` is the API key
-provisioned by `hivemind-core add-client`.
+## Request
 
-## Endpoints
+Each request names the client with the `authorization` argument.
+It is an argument in the query string or in the form body, not an HTTP header.
+The value is the Base64 form of `useragent:access_key`, for example of `my-satellite:my-access-key`.
+The first `:` separates the two parts.
+No request carries the password: the client uses it in the Noise handshake.
 
-### POST /connect
+| Endpoint | Method | Arguments |
+| :--- | :--- | :--- |
+| `/connect` | POST | `authorization` |
+| `/disconnect` | POST | `authorization` |
+| `/send_message` | POST | `authorization`, `message`, `binary` |
+| `/get_messages` | GET | `authorization` |
+| `/get_binary_messages` | GET | `authorization` |
 
-Register a client session on the server.
+### The `message` and `binary` arguments
 
-**Parameters:**
-- `authorization` (string, required): Base64-encoded `useragent:access_key`.
+- `message` is one HiveMessage in its wire form.
+- `binary` set to `1`, `true` or `yes` says that `message` is a Noise transport frame in Base64. Use the standard alphabet with padding, without spaces.
+- After the handshake, a `message` without `binary` closes the session, and the answer is status 500.
 
-**Responses:**
-- `200 OK`: `{"status": "Connected"}`
-- `200 OK` with an error body: `{"error": "Missing authorization"}` — the handler
-  writes the error without setting a status, so the code stays 200
-- `403 Forbidden`: `{"error": "Invalid authorization"}` when the access key is not known.
-- `500 Internal Server Error`: `{"error": "Connection failed"}`
+## Answers
 
----
+Each answer is a JSON object.
+Read the body and not only the status code: some errors have status 200.
 
-### POST /disconnect
+| Endpoint | Status | Body |
+| :--- | :--- | :--- |
+| `/connect` | 200 | `{"status": "Connected"}` |
+| `/connect` | 400 | `{"error": "Missing authorization"}` |
+| `/connect` | 403 | `{"error": "Invalid authorization"}` |
+| `/connect` | 500 | `{"error": "Connection failed"}` |
+| `/disconnect` | 200 | `{"status": "Disconnected"}` |
+| `/disconnect` | 200 | `{"error": "Already Disconnected"}` |
+| `/disconnect` | 400 | `{"error": "Missing authorization"}` |
+| `/disconnect` | 500 | `{"error": "Disconnection failed"}` |
+| `/send_message` | 200 | `{"status": "message sent"}` |
+| `/send_message` | 200 | `{"status": "buffered"}` |
+| `/send_message` | 400 | `{"error": "Missing authorization"}` |
+| `/send_message` | 400 | `{"error": "Missing message"}` |
+| `/send_message` | 400 | `{"error": "Malformed binary frame"}` |
+| `/send_message` | 403 | `{"error": "Invalid authorization"}` |
+| `/send_message` | 409 | `{"error": "Client is not connected"}` |
+| `/send_message` | 409 | `{"error": "No Noise session; reconnect and handshake"}` |
+| `/send_message` | 500 | `{"error": "Message sending failed"}` |
+| `/get_messages` | 200 | `{"status": "messages retrieved", "messages": [...]}` |
+| `/get_messages` | 200 | `{"error": "Client is not connected"}` |
+| `/get_messages` | 400 | `{"error": "Missing authorization"}` |
+| `/get_messages` | 500 | `{"error": "Retrieving messages failed"}` |
+| `/get_binary_messages` | 200 | `{"status": "messages retrieved", "b64_messages": [...]}` |
+| `/get_binary_messages` | 200 | `{"error": "Client is not connected"}` |
+| `/get_binary_messages` | 400 | `{"error": "Missing authorization"}` |
+| `/get_binary_messages` | 500 | `{"error": "Retrieving messages failed"}` |
 
-Remove a client session from the server.
+An empty access key gives `Missing authorization` with status 200.
 
-**Parameters:**
-- `authorization` (string, required): Base64-encoded `useragent:access_key`.
+What to do:
 
-**Responses:**
-- `200 OK`: `{"status": "Disconnected"}`
-- `200 OK`: `{"error": "Already Disconnected"}` when no session exists for that key.
-- `200 OK` with an error body: `{"error": "Missing authorization"}` — the handler
-  writes the error without setting a status, so the code stays 200
-- `500 Internal Server Error`: `{"error": "Disconnection failed"}`
+- **403**: the client database does not have the access key. For an unknown key the listener reads the database again, at most one time each second. A client that you add while the server runs can thus connect.
+- **`buffered`**: the frame is one part of a large message. hivemind-core gets that message with its last part. The listener gives the same answer when hivemind-core drops a message that it cannot read. The server log reports a dropped message. Above a limit of such messages in one time window, the log gives only their count.
+- **`Client is not connected`**: call `/connect` and do the handshake.
+- **`No Noise session`**: this listener has no handshake for the client. Call `/disconnect`, then `/connect`, and do the handshake.
+- **500**: the server log gives the cause. An `authorization` value that does not decode to `useragent:access_key` gives this status. A stored password below the strength policy of hivemind-core does too ([#87](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/87)).
 
----
+A poll removes the frames that it returns.
+The list is empty when no frame waits.
+The items of `b64_messages` are Base64 text.
 
-### POST /send_message
+## Headers
 
-Send a HiveMessage to the server.
+Each answer has the headers `X-HiveMind-HTTP-Replica` and `X-HiveMind-HTTP-Session-Backend`.
+A successful `/connect` also sets the cookie `hivemind_http_replica`.
 
-**Parameters:**
-- `authorization` (string, required): Base64-encoded `useragent:access_key`.
-- `message` (string, required): Encoded HiveMessage payload. On a protocol v3 (Noise) session this is one Noise transport frame, base64-encoded with the standard alphabet and padding (`validate=True` decoding: no whitespace, no urlsafe `-_`).
-- `binary` (string, optional): `1`, `true` or `yes` marks `message` as a base64-encoded Noise transport frame. Absent otherwise; the legacy text path is unchanged.
+## Request size
 
-**Responses:**
-- `200 OK`: `{"status": "message sent"}`
-- `200 OK`: `{"status": "buffered"}` — a chunk of a multi-frame Noise message was accepted; the message is dispatched when its last frame arrives.
-- `400 Bad Request`: `{"error": "Missing message"}`
-- `400 Bad Request`: `{"error": "Malformed binary frame"}` — `binary` was set but `message` is not valid base64.
-- `403 Forbidden`: `{"error": "Invalid authorization"}`
-- `409 Conflict`: `{"error": "Client is not connected"}` when `/connect` was not called first or the session was dropped; call `/connect` again.
-- `409 Conflict`: `{"error": "No Noise session; reconnect and handshake"}` — a binary frame arrived on a connection that has no Noise session (the listener restarted, or the session was dropped); call `/connect` again and redo the handshake.
-- `500 Internal Server Error`: `{"error": "Message sending failed"}`
-
-Request bodies are capped at 1 MiB. A Noise transport frame carries at most 65000 bytes of plaintext, so larger messages arrive as several frames and no single request needs more.
-
----
-
-### GET /get_messages
-
-Poll for pending text messages from the server.
-
-**Parameters:**
-- `authorization` (string, required): Base64-encoded `useragent:access_key`.
-
-**Responses:**
-- `200 OK`: `{"status": "messages retrieved", "messages": ["<encoded_message1>", "<encoded_message2>"]}`
-- `200 OK`: `{"error": "Client is not connected"}` when `/connect` was not called first.
-- `200 OK` with an error body: `{"error": "Missing authorization"}` — the handler
-  writes the error without setting a status, so the code stays 200
-- `500 Internal Server Error`: `{"error": "Retrieving messages failed"}`
-
-The `messages` list may be empty if no messages are pending. Clients should
-poll at an appropriate interval (e.g. every 1–5 seconds).
-
----
-
-### GET /get_binary_messages
-
-Poll for pending binary messages from the server (for example, TTS audio).
-
-**Parameters:**
-- `authorization` (string, required): Base64-encoded `useragent:access_key`.
-
-**Responses:**
-- `200 OK`: `{"status": "messages retrieved", "b64_messages": ["<base64_message1>", "<base64_message2>"]}`
-- `200 OK`: `{"error": "Client is not connected"}` when `/connect` was not called first.
-- `200 OK` with an error body: `{"error": "Missing authorization"}` — the handler
-  writes the error without setting a status, so the code stays 200
-- `500 Internal Server Error`: `{"error": "Retrieving messages failed"}`
-
-Binary payloads (e.g. TTS WAV data) are Base64-encoded in the response.
-
-## Polling model
-
-The HTTP transport is stateful on the server side: the server buffers outbound
-messages per client session until the client polls `/get_messages` or
-`/get_binary_messages`. Clients must `/connect` before sending or polling,
-and `/disconnect` when done. A call that skips `/connect` still answers `200`, with
-`{"error": "Client is not connected"}` as the body, so a client must read the body and
-not only the status code.
-
-For real-time voice assistant use cases the WebSocket transport is preferred.
-Use HTTP when persistent TCP connections are not available.
+The listener accepts a request body of 1 MiB at most.
+`HiveMindHTTPClient` splits a large message into several frames, so each request stays below this size.
 
 ---
-[Home](../README.md) · [Architecture →](architecture.md)
+[Home](index.md) · [Architecture →](architecture.md)
