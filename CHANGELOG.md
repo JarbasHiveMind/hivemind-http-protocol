@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.25a2](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.25a2) (2026-12-25)
+
+[Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.25a1...0.0.25a2)
+
+**Merged pull requests:**
+
+- docs: rewrite the README and add a docs folder [\#92](https://github.com/JarbasHiveMind/hivemind-http-protocol/pull/92) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.0.25a1](https://github.com/JarbasHiveMind/hivemind-http-protocol/tree/0.0.25a1) (2026-12-24)
 
 [Full Changelog](https://github.com/JarbasHiveMind/hivemind-http-protocol/compare/0.0.24a1...0.0.25a1)
