@@ -1,109 +1,87 @@
 # Architecture
 
-## Class hierarchy
+<!-- agent-hint
+covers: the plugin load, the session flow, the connection object, the queues and the stop
+source: hivemind_http_protocol/__init__.py, pyproject.toml
+generated: no
+verify: python3 docs/check_examples.py
+see: operations.md
+-->
 
+This page shows how HTTP requests become a HiveMind session.
+
+## Load
+
+The package registers the entry point `hivemind-http-plugin` in the group `hivemind.network.protocol`.
+Its class, `HiveMindHttpProtocol`, is a `NetworkProtocol` of [hivemind-plugin-manager](https://github.com/JarbasHiveMind/hivemind-plugin-manager).
+hivemind-core makes one object with the config block of the plugin and calls `run()` on a thread.
+`run()` makes a [Tornado](https://www.tornadoweb.org) application with five routes and starts its IOLoop.
+
+## Session flow
+
+```mermaid
+sequenceDiagram
+    participant S as Satellite
+    participant L as HTTP listener
+    participant C as hivemind-core
+    S->>L: POST /connect
+    L->>C: handle_new_client
+    C-->>L: HELLO, HANDSHAKE (queued)
+    L-->>S: Connected
+    S->>L: GET /get_messages
+    L-->>S: queued text frames
+    S->>L: POST /send_message (handshake)
+    L->>C: handle_message
+    C-->>L: handshake reply (queued)
+    S->>L: GET /get_messages
+    L-->>S: handshake reply
+    S->>L: POST /send_message (binary=1)
+    L->>C: handle_message
+    C-->>L: reply (queued)
+    S->>L: GET /get_binary_messages
+    L-->>S: Noise transport frames
+    S->>L: POST /disconnect
+    L->>C: handle_client_disconnected
 ```
-hivemind_plugin_manager.protocols.NetworkProtocol  (abstract)
-        │
-        └─ hivemind_http_protocol.HiveMindHttpProtocol
-                │
-                └─ Tornado HTTP application with 5 route handlers
-```
 
-`HiveMindHttpProtocol.run()` is the blocking server entry point called by
-`hivemind-core`. It builds a Tornado `Application` with five REST routes and
-starts the `IOLoop`.
+## Connection object
 
-## Polling model
+HTTP has no socket that lasts, so the listener keeps a `HiveMindClientConnection` in memory for each access key.
+The first `/connect` of a key makes it, and `/disconnect` or a disconnect from hivemind-core removes it.
 
-Unlike the WebSocket transport, HTTP connections are not persistent. The server
-maintains an in-memory per-client message queue. Outbound messages (server to client)
-are held in the queue until the client polls `/get_messages` or
-`/get_binary_messages`. The client must `/connect` before sending or polling.
+- The connection name is `useragent::client_id::name`, with the id and the name from the client database.
+- These permission fields come from the database row: `allowed_types`, `can_broadcast`, `can_propagate`, `can_escalate`, `is_admin`.
+- The password of the row starts the Noise handshake, with the minimum strength that hivemind-core sets. A client without a password cannot complete a session. `hivemind-core add-client` makes a password when you give none.
+- The connection has `polled` set, so hivemind-core sends each message in as few frames as it can.
 
-This model adds latency proportional to the polling interval, but works in
-environments where long-lived connections are blocked.
+The access key alone selects the connection and the queues.
+Give each client its own key ([#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83)).
 
-## Session state
+## Queues
 
-The default session backend is `memory`, which stores connected clients and
-pending replies inside the current process. That is suitable for one listener
-process, or for deployments where the reverse proxy pins every HTTP session to
-the same replica. The server emits `X-HiveMind-HTTP-Replica`,
-`X-HiveMind-HTTP-Session-Backend`, and a `hivemind_http_replica` cookie so a
-proxy can route stickily when desired.
+The server cannot push to the client, so each frame waits for a poll.
+Each access key has a text queue and a binary queue.
 
-For horizontally scaled listeners, configure `session_backend: redis`. Redis
-stores the connected flag and pending text/binary reply queues, so `/send_message`
-and `/get_messages` may land on different replicas without losing replies.
+- Before the end of the handshake, the frames from hivemind-core are text. `/get_messages` returns them.
+- After the handshake, each frame is a Noise transport frame. `/get_binary_messages` returns it in Base64.
 
-### Retention bound
+A client must thus poll the two endpoints.
+`HiveMindHTTPClient` polls both and then waits 1 second.
 
-A polled transport has no backpressure: nothing tells the server that a client
-stopped reading. HIVEMIND-TRANSPORT-1 §4 therefore permits a documented
-retention bound, and this transport applies two.
-
-A client holds at most `max_undelivered` frames (default 256). Past that the
-oldest frame is dropped, because a client that resumes polling wants the
-current state of the conversation.
-
-A client that does not poll for `undelivered_ttl` seconds (default 300) has its
-whole queue discarded. This bounds the number of queues, not just their size —
-without it, one queue is left behind per access key that ever connects.
-
-Keep `undelivered_ttl` at least ten times the poll interval. A poll that arrives
-later finds the queue gone, and under protocol v3 the client must reconnect.
-
-Both drops are logged at WARNING.
-
-The bound lives in `RetentionQueue` (one client's outbox) and `RetentionStore` (the
-outboxes, with stale clients swept on each access). `ClientRegistry` owns the connection
-cache and both stores, text and binary, so dropping a client drops all three together.
-
-## Route handlers
-
-| Route | Handler | Purpose |
-|---|---|---|
-| `/connect` | `ConnectHandler` | Opens a session and populates `HiveMindClientConnection` from the database row — every ACL field, not a subset (see [ACL field parity](#acl-field-parity) below). |
-| `/disconnect` | `DisconnectHandler` | Tears down the session. |
-| `/send_message` | `SendMessageHandler` | Accepts an encoded HiveMessage and dispatches it. |
-| `/get_messages` | `GetMessagesHandler` | Returns and drains the text-message queue. |
-| `/get_binary_messages` | `GetBinMessagesHandler` | Returns and drains the binary-message queue (Base64). |
-
-## ACL field parity
-
-A node accepts clients over WebSocket and over HTTP, and both transports
-build `HiveMindClientConnection` from the same database row. `ConnectHandler`
-copies every ACL field the WebSocket transport copies: `allowed_types`, `can_broadcast`, `can_propagate`, `can_escalate`, `is_admin`,
-`intent_blacklist`, `skill_blacklist`. A field either transport leaves out
-keeps the connection dataclass's permissive default instead of the
-database's actual value for that client.
-
-`can_broadcast`, `intent_blacklist`, and `skill_blacklist` were missing from
-this list until the field carried over: `hivemind-core blacklist-broadcast`
-was enforced over WebSocket and a silent no-op over HTTP against the same
-node, and per-client skill/intent blacklists did not apply to an HTTP client
-at all. Any new ACL field added to the client-connection dataclass must be
-copied here too, or the same gap reopens for that field.
-
-## TLS
-
-Identical to the WebSocket transport: set `ssl: true` in config. A self-signed
-cert is auto-generated if neither file exists. If only one of the two files
-exists, the listener does not start, and the log names both paths. See
-[hivemind-websocket-protocol: TLS setup](https://github.com/JarbasHiveMind/hivemind-websocket-protocol/blob/dev/docs/operations.md#tls-setup).
+`RetentionQueue` is one queue and applies the [queue limits](operations.md#queue-limits).
+`RetentionStore` holds the queues of one kind.
+`ClientRegistry` holds the connections and the two stores, so a disconnect removes all three entries of a client.
 
 ## Stop
 
-`HiveMindHttpProtocol.stop()` ends `run()`. It closes the port, gives the requests that run
-2 seconds to end, and reports each client to `hivemind-core` as disconnected. HTTP cannot tell
-an idle client: the client sees the closed port at its next request. A session in Redis stays,
-so the client can continue on another replica.
+hivemind-core calls `stop()` when it shuts down.
 
-## Authoring a transport plugin
+- The listener closes its port.
+- It gives the requests that run 2 seconds to end.
+- It reports each client to hivemind-core as disconnected, and `run()` returns.
 
-See [hivemind-websocket-protocol: authoring a transport plugin](https://github.com/JarbasHiveMind/hivemind-websocket-protocol/blob/dev/docs/architecture.md#authoring-a-transport-plugin)
-for the `NetworkProtocol` ABC and entry-point registration pattern.
+HTTP has no way to tell a client about the stop: the client learns it at its next request.
+A Redis session stays, so another replica still knows the client.
 
 ---
-[← API](api.md) · [Home](../README.md) · [Operations →](operations.md)
+[← REST API](api.md) · [Home](index.md) · [Operations →](operations.md)
