@@ -55,7 +55,7 @@ With the `redis` backend, a `/send_message` for a connected key also makes one, 
 - The password of the row starts the Noise handshake, with the minimum strength that hivemind-core sets. A client without a password cannot complete a session. `hivemind-core add-client` makes a password when you give none.
 - The connection has `polled` set, so hivemind-core sends each message in as few frames as it can.
 
-The access key alone selects the connection and the queues.
+Two clients with the same access key share one connection and its queues.
 Give each client its own key ([#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83)).
 
 ## Queues
