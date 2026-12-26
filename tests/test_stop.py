@@ -94,6 +94,23 @@ def test_stop_keeps_the_session_that_other_replicas_share(listener):
     redis.let_go.assert_called_once()
 
 
+def test_a_redis_that_fails_does_not_hide_the_stop_from_the_core(listener):
+    thread = _start(listener)
+    HiveMindHttpHandler.redis_state = redis = MagicMock()
+    redis.get_nonce.return_value = "nonce"
+    redis.held_elsewhere.return_value = False
+    redis.let_go.side_effect = ConnectionError("no redis")
+    connections = [_connect(listener, key) for key in ("one", "two")]
+
+    listener.stop()
+    thread.join(5)
+
+    assert not thread.is_alive()
+    assert _gone(listener) == ["one", "two"]
+    for connection in connections:
+        connection.close()
+
+
 def test_a_callback_that_fails_does_not_hold_the_stop(listener):
     thread = _start(listener)
     connections = [_connect(listener, key) for key in ("one", "two")]

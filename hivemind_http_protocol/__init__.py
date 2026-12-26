@@ -141,8 +141,6 @@ class HiveMindHttpProtocol(NetworkProtocol):
             registry = HiveMindHttpHandler.registry
             for key, client in list(registry.clients.items()):
                 registry.pop(key)
-                if HiveMindHttpHandler.redis_state is not None:
-                    HiveMindHttpHandler.redis_state.let_go(key)
                 # the core calls this at the end, and it would delete the
                 # redis session, which the client can use on another replica
                 client.disconnect = lambda *args, **kwargs: None
@@ -150,6 +148,11 @@ class HiveMindHttpProtocol(NetworkProtocol):
                     self.hm_protocol.handle_client_disconnected(client)
                 except Exception:
                     LOG.exception(f"disconnect callbacks failed for {client.peer}")
+                if HiveMindHttpHandler.redis_state is not None:
+                    try:
+                        HiveMindHttpHandler.redis_state.let_go(key)
+                    except Exception as e:
+                        LOG.warning(f"{client.peer} must wait to use another replica: {e}")
         finally:
             ioloop.IOLoop.current().stop()
 
@@ -529,6 +532,8 @@ class RedisHttpSessionState:
         # later cache-miss mints a new one mid-session (EXPIRE on a missing
         # key is a harmless no-op)
         self.client.expire(self._key(key, "nonce"), self.session_ttl_s)
+        # without it, the other replicas serve the session with no proof
+        self.client.expire(self._key(key, "holder"), self.session_ttl_s)
 
     def is_connected(self, key: str) -> bool:
         return bool(self.client.exists(self._key(key, "session")))

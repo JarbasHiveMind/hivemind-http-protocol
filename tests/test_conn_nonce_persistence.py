@@ -270,3 +270,24 @@ def test_conn_nonce_atomic_on_concurrent_first_connect(master):
         client_b = replica_b.get_client("agent", "raceclientkey")
 
     assert client_a.conn_nonce == client_b.conn_nonce == shared_store["raceclientkey"]
+
+
+def test_a_frame_renews_the_session_and_its_need_for_proofs_together():
+    state = _redis_state()
+    state.connect("k", "replica")
+    state.hold("k")
+    state.client.ttls.update({state._key("k", name): 1 for name in ("session", "holder", "in_use")})
+    state.enqueue("k", "frame", True)
+    ttls = state.client.ttls
+    assert ttls[state._key("k", "holder")] == ttls[state._key("k", "session")] == 3600
+    assert ttls[state._key("k", "in_use")] == 1  # only the client keeps it in use
+
+
+def test_let_go_leaves_the_session_of_another_replica():
+    ours, other = _redis_state(), _redis_state()
+    other.client, other.process_id = ours.client, "another process"
+    ours.hold("k")
+    other.let_go("k")
+    assert other.in_use("k")
+    ours.let_go("k")
+    assert not other.in_use("k") and other.held_elsewhere("k")
