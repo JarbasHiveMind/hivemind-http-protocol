@@ -20,13 +20,14 @@ from hivemind_bus_client.identity import NodeIdentity
 from hivemind_bus_client.message import HiveMessage, HiveMessageType
 from json_database import JsonStorage
 from ovos_spec_tools.message import Message
+from test_conn_nonce_persistence import _redis_state
 from tornado import ioloop
 
 from hivemind_http_protocol import (
     ClientRegistry,
     HiveMindHttpHandler,
     HiveMindHttpProtocol,
-    ProofWindow,
+    RedisHttpSessionState,
 )
 
 ACCESS_KEY = "e2e-access-key"
@@ -205,8 +206,12 @@ def _connected(client):
     client.connect()
     client.wait_for_handshake()
     session = HiveMindHttpHandler.registry.get(ACCESS_KEY)
-    assert _wait_for(lambda: HiveMindHttpHandler.registry.proofs[ACCESS_KEY].highest)
+    assert _wait_for(lambda: session.noise_transport.session_proof.used)
     return session
+
+
+def _connected_session():
+    return HiveMindHttpHandler.registry.get(ACCESS_KEY)
 
 
 @pytest.mark.parametrize("method,route", [
@@ -252,15 +257,57 @@ def test_a_client_without_proofs_keeps_its_session(listener, client, monkeypatch
     session = HiveMindHttpHandler.registry.get(ACCESS_KEY)
     session.send(HiveMessage(HiveMessageType.BUS, Message("e2e.pong", {"n": 4})))
     assert _wait_for(lambda: received)
-    assert HiveMindHttpHandler.registry.proofs[ACCESS_KEY].highest == 0
+    assert not session.noise_transport.session_proof.used
     client.disconnect()
     assert ACCESS_KEY not in HiveMindHttpHandler.registry
 
 
-def test_proof_window():
-    window = ProofWindow()
-    assert [window.accept(n) for n in (1, 3, 2, 3, 2, 1)] == [
-        True, True, True, False, False, False]
-    assert window.accept(200)
-    assert window.accept(200 - 63) and not window.accept(200 - 63)
-    assert not window.accept(200 - 64)
+def test_a_client_can_connect_again(listener, client):
+    _connected(client)
+    client.disconnect()
+    assert _connected(client)
+    client.connect()  # without a disconnect() first
+    assert _connected_session().noise_transport.session_proof.used
+
+
+def test_connect_does_not_replace_a_proven_session(listener, client):
+    base, _ = listener
+    session = _connected(client)
+    assert _request(base, "POST", "/connect") == (429, {"error": "connection_limit"})
+    assert _connected_session() is session
+
+
+def test_a_proof_that_is_not_text_is_refused(listener, client):
+    base, _ = listener
+    _connected(client)
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(
+            f"{base}/get_messages?authorization={_auth()}&proof=%ff", timeout=10)
+    assert refused.value.code == 401
+
+
+def test_another_replica_does_not_serve_a_proven_session(listener, client, monkeypatch):
+    base, _ = listener
+    replicas = [_redis_state(), _redis_state()]
+    replicas[1].client = replicas[0].client
+    replicas[1].process_id = "another process"
+    store = replicas[0].client.data
+    monkeypatch.setattr(HiveMindHttpHandler, "redis_state", replicas[0])
+    _connected(client)
+    client.connected.clear()  # no poll while the other replica answers
+    time.sleep(1.5)
+    before = dict(store)
+
+    first = HiveMindHttpHandler.registry
+    HiveMindHttpHandler.registry = ClientRegistry()
+    HiveMindHttpHandler.redis_state = replicas[1]
+    for method, route in (("POST", "/disconnect"), ("POST", "/send_message"),
+                          ("GET", "/get_messages"), ("GET", "/get_binary_messages")):
+        assert _request(base, method, route)[0] == 401
+    assert _request(base, "POST", "/connect")[0] == 429
+    replicas[1].disconnect(ACCESS_KEY)  # a leftover connection of that replica ends
+    assert store == before
+
+    del store[replicas[1]._key(ACCESS_KEY, "holder")]  # the first replica is gone
+    assert _request(base, "POST", "/connect")[0] == 200
+    HiveMindHttpHandler.registry, HiveMindHttpHandler.redis_state = first, replicas[0]

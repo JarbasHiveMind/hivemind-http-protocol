@@ -35,7 +35,7 @@ HIVEMIND-TRANSPORT-1 §4.1 describes the key, the value and the rules, with a te
 In Python, `NoiseTransport.session_proof.sign("get_messages")` from hivemind-bus-client makes it.
 
 - After the first correct proof, the session accepts only requests with a proof.
-- The listener accepts each counter one time. A counter can arrive late, but less than 64 behind the highest one.
+- The listener accepts each counter one time. A counter can arrive late, but less than 4096 behind the highest one.
 - A client that never sends a proof keeps its session. Each party that knows its access key can then read its queue and end its session.
 
 | Endpoint | Method | Arguments |
@@ -62,6 +62,7 @@ Read the body and not only the status code: some errors have status 200.
 | `/connect` | 200 | `{"status": "Connected"}` |
 | `/connect` | 400 | `{"error": "Missing authorization"}` |
 | `/connect` | 403 | `{"error": "Invalid authorization"}` |
+| `/connect` | 429 | `{"error": "connection_limit"}` |
 | `/connect` | 500 | `{"error": "Connection failed"}` |
 | `/disconnect` | 200 | `{"status": "Disconnected"}` |
 | `/disconnect` | 200 | `{"error": "Already Disconnected"}` |
@@ -91,6 +92,7 @@ Each endpoint except `/connect` can also answer 401 with `{"error": "Invalid ses
 What to do:
 
 - **401**: the session needs a proof, and the request has none, a wrong one or one that was used before. The session does not change. A client that lost its session calls `/connect`.
+- **429**: a session with proofs exists for the access key. End it with `/disconnect` and a proof, or connect again later.
 - **403**: the client database does not have the access key. For an unknown key the listener reads the database again, at most one time each second. A client that you add while the server runs can thus connect.
 - **`buffered`**: the frame is one part of a large message. hivemind-core gets that message with its last part. The listener gives the same answer when hivemind-core drops a message that it cannot read. The server log reports a dropped message. Above a limit of such messages in one time window, the log gives only their count.
 - **`Client is not connected`**: call `/connect` and do the handshake.

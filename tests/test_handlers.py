@@ -83,6 +83,9 @@ class _FakeRedisState:
     def is_connected(self, key):
         return key in self.connected
 
+    def held_elsewhere(self, key):
+        return False  # no session with proofs
+
     def disconnect(self, key):
         self.connected.discard(key)
         self.messages.pop(key, None)
@@ -116,7 +119,7 @@ def _make_handler(cls, auth_value, proto, *, extra_get_arg=None):
         return default
 
     h.get_argument = MagicMock(side_effect=_get_arg)
-    h.get_query_argument = MagicMock(return_value="")  # a client without proofs
+    h.request = MagicMock(query_arguments={}, body=b"")  # a client without proofs
     return h
 
 

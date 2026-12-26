@@ -6,7 +6,8 @@ import os
 import os.path
 import threading
 import time
-from collections import defaultdict, deque
+import uuid
+from collections import deque
 from os import makedirs
 from os.path import join
 from socket import gethostname
@@ -421,31 +422,6 @@ MAX_REQUEST_BODY_BYTES = 1 << 20
 BINARY_FLAG_VALUES = ("1", "true", "yes")
 
 
-class ProofWindow:
-    """Accepts each counter of a session proof one time (TRANSPORT-1 §4.1).
-
-    A client can have several requests on the way, so a counter may arrive
-    late, but not more than ``SIZE`` behind the highest one.
-    """
-    SIZE = 64
-
-    def __init__(self):
-        self.highest = 0  # 0: no request of this session carried a proof
-        self._seen = 0  # bit n: the counter highest - n was accepted
-
-    def accept(self, counter: int) -> bool:
-        if counter > self.highest:
-            shift = min(counter - self.highest, self.SIZE)
-            self._seen = ((self._seen << shift) | 1) & ((1 << self.SIZE) - 1)
-            self.highest = counter
-            return True
-        age = self.highest - counter
-        if age >= self.SIZE or self._seen >> age & 1:
-            return False
-        self._seen |= 1 << age
-        return True
-
-
 class ClientRegistry:
     """Connections and their pending messages, keyed by api_key.
 
@@ -464,7 +440,6 @@ class ClientRegistry:
     def __init__(self, maxsize: int = DEFAULT_MAX_UNDELIVERED,
                  ttl: float = DEFAULT_UNDELIVERED_TTL):
         self.clients: Dict[str, HiveMindClientConnection] = {}
-        self.proofs: Dict[str, ProofWindow] = defaultdict(ProofWindow)
         self.undelivered = RetentionStore(maxsize, ttl)
         self.undelivered_bin = RetentionStore(maxsize, ttl)
 
@@ -479,7 +454,6 @@ class ClientRegistry:
 
     def pop(self, key: str) -> None:
         self.clients.pop(key, None)
-        self.proofs.pop(key, None)
         self.undelivered.pop(key, None)
         self.undelivered_bin.pop(key, None)
 
@@ -495,7 +469,6 @@ class ClientRegistry:
 
     def clear(self) -> None:
         self.clients.clear()
-        self.proofs.clear()
         self.undelivered.clear()
         self.undelivered_bin.clear()
 
@@ -509,6 +482,10 @@ class RedisHttpSessionState:
     land on different pods. This store keeps only the small pieces that need
     to cross replicas: the connected flag and the pending text/binary queues.
     """
+    #: Seconds that a replica keeps a proven session after its last request.
+    #: Another replica refuses the client until then.
+    HOLD_S = 15
+    process_id = uuid.uuid4().hex  # two listeners can share a replica_id
 
     def __init__(
             self,
@@ -554,8 +531,18 @@ class RedisHttpSessionState:
     def is_connected(self, key: str) -> bool:
         return bool(self.client.exists(self._key(key, "session")))
 
+    def hold(self, key: str) -> None:
+        """Say that this process has the session that proves its requests."""
+        self.client.setex(self._key(key, "holder"), self.HOLD_S, self.process_id)
+
+    def held_elsewhere(self, key: str) -> bool:
+        return self.client.get(self._key(key, "holder")) not in (None, self.process_id)
+
     def disconnect(self, key: str) -> None:
+        if self.held_elsewhere(key):
+            return  # a connection that this replica kept is not the live one
         self.client.delete(
+            self._key(key, "holder"),
             self._key(key, "session"),
             self._key(key, "messages"),
             self._key(key, "bin_messages"),
@@ -682,6 +669,13 @@ class HiveMindHttpHandler(web.RequestHandler):
             return self.redis_state.is_connected(key)
         return False
 
+    def is_proven(self, key: str) -> bool:
+        """True if a session of this key proves its requests."""
+        if self.redis_state is not None and self.redis_state.held_elsewhere(key):
+            return True
+        transport = getattr(self.registry.get(key), "noise_transport", None)
+        return transport is not None and transport.session_proof.used
+
     def refuse_without_proof(self, key: str, operation: str) -> bool:
         """Refuse a request that another holder of the access key can send.
 
@@ -691,17 +685,20 @@ class HiveMindHttpHandler(web.RequestHandler):
         """
         client = self.registry.get(key)
         transport = getattr(client, "noise_transport", None)
-        if transport is None:
-            return False  # no session: nothing to prove yet
-        window = self.registry.proofs[key]
-        # only from the query: the proof signs the body
-        proof = self.get_query_argument("proof", "")
-        if not proof and not window.highest:
+        # only from the query, as bytes: the proof signs the body
+        proof = self.request.query_arguments.get("proof", [b""])[-1].decode("ascii", "replace")
+        if self.redis_state is not None and self.redis_state.held_elsewhere(key):
+            valid = False  # only the holder has the Noise session
+        elif transport is None or not (proof or transport.session_proof.used):
             return False
-        counter = transport.session_proof.verify(operation, self.request.body, proof)
-        if counter is not None and window.accept(counter):
+        else:
+            valid = transport.session_proof.verify(operation, self.request.body, proof)
+        if valid:
+            if self.redis_state is not None:
+                self.redis_state.hold(key)
             return False
-        LOG.warning(f"refused /{operation} for {client.peer}: no valid session proof")
+        # debug: whoever knows the key could fill the log
+        LOG.debug(f"refused /{operation}: no valid session proof")
         self.set_status(401)
         self.set_header("WWW-Authenticate", "HiveMind-Session-Proof")
         self.write({"error": "Invalid session proof"})
@@ -832,6 +829,12 @@ class ConnectHandler(HiveMindHttpHandler):
             useragent, key = self.decode_auth()
             if not key:
                 self.write({"error": "Missing authorization"})
+                return
+
+            if self.is_proven(key):
+                # not 200: the caller would wait for a handshake that never comes
+                self.set_status(429)
+                self.write({"error": "connection_limit"})
                 return
 
             was_local = key in self.registry

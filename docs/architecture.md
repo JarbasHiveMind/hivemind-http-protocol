@@ -77,7 +77,9 @@ A client must thus poll the two endpoints.
 
 `refuse_without_proof` runs first in each handler except the one of `/connect`.
 It compares the [`proof` argument](api.md#the-proof-argument) with the Noise session of the connection.
-`ProofWindow` in `ClientRegistry` remembers which counters the session used.
+The proof object of the Noise session remembers which counters the client used.
+With the `redis` backend, the replica with a proven session writes its name to a `holder` key that lasts 15 seconds, and each accepted request renews it.
+Another replica refuses the client while that key exists.
 A refused request does not change the session or its queues.
 
 ## Stop

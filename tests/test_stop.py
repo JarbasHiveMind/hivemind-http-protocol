@@ -83,6 +83,7 @@ def test_stop_keeps_the_session_that_other_replicas_share(listener):
     thread = _start(listener)
     HiveMindHttpHandler.redis_state = redis = MagicMock()
     redis.get_nonce.return_value = "nonce"
+    redis.held_elsewhere.return_value = False
     _connect(listener)
 
     listener.stop()
