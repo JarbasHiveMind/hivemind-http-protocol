@@ -58,12 +58,13 @@ The replica that did the handshake is the only one that can read the frames of t
 With the `memory` backend, all requests of one client must thus reach the same replica.
 With the `redis` backend, the same rule applies.
 A replica answers 401 or 429 to a client that has a session with [proofs](api.md#the-proof-argument) on another replica.
-When a replica stops, its clients can connect to another one after 15 seconds.
+A client can connect to another replica 15 seconds after its last request, or at once when its replica stops.
+Frames that waited for the old session are lost.
 
 Configure the reverse proxy for this.
 `HiveMindHTTPClient` does not keep cookies, so do not route it by the `hivemind_http_replica` cookie.
 Route it by the access key, which is the part of the decoded `authorization` argument after the first `:`.
-The whole argument also works for `HiveMindHTTPClient`, because it is the same in all its requests.
+Do not route by the whole argument: the sender chooses the name in it, and thus the replica.
 A source address can change during a session, and the client must then connect again.
 
 Install the extra:
@@ -106,6 +107,7 @@ When the `hivemind-redis-db-plugin` database block has `index_prefix` or `prefix
 | A client that ends without `/disconnect` gets no handshake at its next `/connect`. | Restart hivemind-core. For a client without session proofs, `POST /disconnect` with its key is enough. | [#77](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/77) |
 | A client without session proofs has no protection from another party that knows its access key. | Update hivemind-bus-client on the satellite. | |
 | During the handshake, another party that knows the access key can take the handshake frames, and the client then cannot connect. | Give the client a new key. | [#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83) |
+| A party that knows only the access key can open a session and hold it until the handshake limit of hivemind-core, 120 seconds. | Set `handshake_timeout` in `server.json` to a lower number of seconds. | [#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83) |
 | Two clients with one access key disturb each other. | Give each client its own key. | [#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83) |
 | With Redis, a client that lost power can return on another replica while a frame waits for it. Its first `connect()` then fails. | Connect again. | [#84](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/84) |
 | A stored password that is too weak gives status 500 and no reason. | Read the server log, and give the client a stronger password. | [#87](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/87) |

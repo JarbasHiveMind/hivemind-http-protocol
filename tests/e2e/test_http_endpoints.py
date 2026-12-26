@@ -296,18 +296,32 @@ def test_another_replica_does_not_serve_a_proven_session(listener, client, monke
     _connected(client)
     client.connected.clear()  # no poll while the other replica answers
     time.sleep(1.5)
-    before = dict(store)
-
     first = HiveMindHttpHandler.registry
     HiveMindHttpHandler.registry = ClientRegistry()
     HiveMindHttpHandler.redis_state = replicas[1]
-    for method, route in (("POST", "/disconnect"), ("POST", "/send_message"),
-                          ("GET", "/get_messages"), ("GET", "/get_binary_messages")):
-        assert _request(base, method, route)[0] == 401
-    assert _request(base, "POST", "/connect")[0] == 429
-    replicas[1].disconnect(ACCESS_KEY)  # a leftover connection of that replica ends
-    assert store == before
 
-    del store[replicas[1]._key(ACCESS_KEY, "holder")]  # the first replica is gone
+    def refuses_all():
+        before = dict(store)
+        for method, route in (("POST", "/disconnect"), ("POST", "/send_message"),
+                              ("GET", "/get_messages"), ("GET", "/get_binary_messages")):
+            assert _request(base, method, route)[0] == 401
+        # a leftover connection of that replica sends, and then ends
+        replicas[1].enqueue(ACCESS_KEY, "frame", True)
+        replicas[1].disconnect(ACCESS_KEY)
+        assert store == before
+
+    refuses_all()
+    assert _request(base, "POST", "/connect")[0] == 429
+    ttls = replicas[0].client.ttls
+    assert ttls[replicas[0]._key(ACCESS_KEY, "in_use")] == 15
+    assert ttls[replicas[0]._key(ACCESS_KEY, "holder")] == replicas[0].session_ttl_s
+    del store[replicas[1]._key(ACCESS_KEY, "in_use")]  # silent for 15 seconds
+    refuses_all()
     assert _request(base, "POST", "/connect")[0] == 200
+    assert replicas[1]._key(ACCESS_KEY, "holder") not in store
+
     HiveMindHttpHandler.registry, HiveMindHttpHandler.redis_state = first, replicas[0]
+    client.connected.set()  # the client proves its session again
+    assert _wait_for(lambda: replicas[1].held_elsewhere(ACCESS_KEY))
+    client.disconnect()
+    assert not [key for key in store if ACCESS_KEY in key]

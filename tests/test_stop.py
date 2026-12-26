@@ -91,6 +91,7 @@ def test_stop_keeps_the_session_that_other_replicas_share(listener):
 
     listener.hm_protocol.handle_client_disconnected.assert_called_once()
     redis.disconnect.assert_not_called()
+    redis.let_go.assert_called_once()
 
 
 def test_a_callback_that_fails_does_not_hold_the_stop(listener):

@@ -141,6 +141,8 @@ class HiveMindHttpProtocol(NetworkProtocol):
             registry = HiveMindHttpHandler.registry
             for key, client in list(registry.clients.items()):
                 registry.pop(key)
+                if HiveMindHttpHandler.redis_state is not None:
+                    HiveMindHttpHandler.redis_state.let_go(key)
                 # the core calls this at the end, and it would delete the
                 # redis session, which the client can use on another replica
                 client.disconnect = lambda *args, **kwargs: None
@@ -482,9 +484,9 @@ class RedisHttpSessionState:
     land on different pods. This store keeps only the small pieces that need
     to cross replicas: the connected flag and the pending text/binary queues.
     """
-    #: Seconds that a replica keeps a proven session after its last request.
-    #: Another replica refuses the client until then.
-    HOLD_S = 15
+    #: Seconds after its last accepted request in which a proven session is in
+    #: use. Another replica refuses a /connect until then.
+    IN_USE_S = 15
     process_id = uuid.uuid4().hex  # two listeners can share a replica_id
 
     def __init__(
@@ -533,16 +535,29 @@ class RedisHttpSessionState:
 
     def hold(self, key: str) -> None:
         """Say that this process has the session that proves its requests."""
-        self.client.setex(self._key(key, "holder"), self.HOLD_S, self.process_id)
+        self.client.setex(self._key(key, "holder"), self.session_ttl_s, self.process_id)
+        self.client.setex(self._key(key, "in_use"), self.IN_USE_S, self.process_id)
 
     def held_elsewhere(self, key: str) -> bool:
+        """True while another process has a session that needs proofs."""
         return self.client.get(self._key(key, "holder")) not in (None, self.process_id)
 
+    def in_use(self, key: str) -> bool:
+        return bool(self.client.exists(self._key(key, "in_use")))
+
+    def let_go(self, key: str) -> None:
+        """Let another replica replace the session at once."""
+        if not self.held_elsewhere(key):
+            self.client.delete(self._key(key, "in_use"))
+
     def disconnect(self, key: str) -> None:
-        if self.held_elsewhere(key):
-            return  # a connection that this replica kept is not the live one
+        if not self.held_elsewhere(key):  # else a leftover of this replica ends
+            self.forget(key)
+
+    def forget(self, key: str) -> None:
         self.client.delete(
             self._key(key, "holder"),
+            self._key(key, "in_use"),
             self._key(key, "session"),
             self._key(key, "messages"),
             self._key(key, "bin_messages"),
@@ -569,6 +584,8 @@ class RedisHttpSessionState:
         return self.client.get(redis_key) or nonce
 
     def enqueue(self, key: str, payload: str, is_bin: bool) -> None:
+        if self.held_elsewhere(key):
+            return  # a frame of another Noise session: the client cannot read it
         queue_key = self._key(key, "bin_messages" if is_bin else "messages")
         self.client.rpush(queue_key, payload)
         self.client.expire(queue_key, self.queue_ttl_s)
@@ -669,12 +686,23 @@ class HiveMindHttpHandler(web.RequestHandler):
             return self.redis_state.is_connected(key)
         return False
 
-    def is_proven(self, key: str) -> bool:
-        """True if a session of this key proves its requests."""
+    def refuse_second_session(self, key: str) -> bool:
+        """Refuse a /connect while a session that needs proofs is in use."""
+        client = self.registry.get(key)
         if self.redis_state is not None and self.redis_state.held_elsewhere(key):
-            return True
-        transport = getattr(self.registry.get(key), "noise_transport", None)
-        return transport is not None and transport.session_proof.used
+            if not self.redis_state.in_use(key):
+                if client is not None:
+                    client.disconnect()
+                self.redis_state.forget(key)
+                return False
+        else:
+            transport = getattr(client, "noise_transport", None)
+            if transport is None or not transport.session_proof.used:
+                return False
+        # not 200: the caller would wait for a handshake that never comes
+        self.set_status(429)
+        self.write({"error": "connection_limit"})
+        return True
 
     def refuse_without_proof(self, key: str, operation: str) -> bool:
         """Refuse a request that another holder of the access key can send.
@@ -831,10 +859,7 @@ class ConnectHandler(HiveMindHttpHandler):
                 self.write({"error": "Missing authorization"})
                 return
 
-            if self.is_proven(key):
-                # not 200: the caller would wait for a handshake that never comes
-                self.set_status(429)
-                self.write({"error": "connection_limit"})
+            if self.refuse_second_session(key):
                 return
 
             was_local = key in self.registry
