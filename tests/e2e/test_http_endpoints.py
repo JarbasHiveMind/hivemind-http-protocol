@@ -26,6 +26,7 @@ from hivemind_http_protocol import (
     ClientRegistry,
     HiveMindHttpHandler,
     HiveMindHttpProtocol,
+    ProofWindow,
 )
 
 ACCESS_KEY = "e2e-access-key"
@@ -198,3 +199,68 @@ def test_sending_before_connecting_is_refused_with_409(listener):
     base, _ = listener
     assert _request(base, "POST", "/send_message") == (
         409, {"error": "Client is not connected"})
+
+
+def _connected(client):
+    client.connect()
+    client.wait_for_handshake()
+    session = HiveMindHttpHandler.registry.get(ACCESS_KEY)
+    assert _wait_for(lambda: session.proofs.highest)
+    return session
+
+
+@pytest.mark.parametrize("method,route", [
+    ("POST", "/disconnect"), ("POST", "/send_message"),
+    ("GET", "/get_messages"), ("GET", "/get_binary_messages")])
+def test_the_access_key_alone_does_not_touch_a_session(listener, client, method, route):
+    base, _ = listener
+    session = _connected(client)
+    received = []
+    client.on_mycroft("e2e.pong", received.append)
+
+    client.connected.clear()  # no poll, so the frame stays in the queue
+    time.sleep(1.5)
+    session.send(HiveMessage(HiveMessageType.BUS, Message("e2e.pong", {"n": 3})))
+    assert _request(base, method, route) == (401, {"error": "Invalid session proof"})
+
+    assert HiveMindHttpHandler.registry.get(ACCESS_KEY) is session
+    client.connected.set()
+    assert _wait_for(lambda: received)
+    assert [m.data for m in received] == [{"n": 3}]
+
+
+def test_a_copied_request_is_refused(listener, client):
+    base, _ = listener
+    _connected(client)
+    url = f"{base}/get_messages?" + urllib.parse.urlencode(client._params("get_messages"))
+    with urllib.request.urlopen(url, timeout=10) as response:
+        assert json.loads(response.read())["status"] == "messages retrieved"
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(url, timeout=10)
+    assert refused.value.code == 401
+
+
+def test_a_client_without_proofs_keeps_its_session(listener, client, monkeypatch):
+    """A released client sends only the access key."""
+    base, proto = listener
+    monkeypatch.setattr(HiveMindHTTPClient, "_params",
+                        lambda self, *args: {"authorization": self.auth})
+    received = []
+    client.on_mycroft("e2e.pong", received.append)
+    client.connect()
+    client.wait_for_handshake()
+    session = HiveMindHttpHandler.registry.get(ACCESS_KEY)
+    session.send(HiveMessage(HiveMessageType.BUS, Message("e2e.pong", {"n": 4})))
+    assert _wait_for(lambda: received)
+    assert session.proofs.highest == 0
+    client.disconnect()
+    assert ACCESS_KEY not in HiveMindHttpHandler.registry
+
+
+def test_proof_window():
+    window = ProofWindow()
+    assert [window.accept(n) for n in (1, 3, 2, 3, 2, 1)] == [
+        True, True, True, False, False, False]
+    assert window.accept(200)
+    assert window.accept(200 - 63) and not window.accept(200 - 63)
+    assert not window.accept(200 - 64)

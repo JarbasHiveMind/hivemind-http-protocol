@@ -421,6 +421,31 @@ MAX_REQUEST_BODY_BYTES = 1 << 20
 BINARY_FLAG_VALUES = ("1", "true", "yes")
 
 
+class ProofWindow:
+    """Accepts each counter of a session proof one time (TRANSPORT-1 §4.1).
+
+    A client can have several requests on the way, so a counter may arrive
+    late, but not more than ``SIZE`` behind the highest one.
+    """
+    SIZE = 64
+
+    def __init__(self):
+        self.highest = 0  # 0: no request of this session carried a proof
+        self._seen = 0  # bit n: the counter highest - n was accepted
+
+    def accept(self, counter: int) -> bool:
+        if counter > self.highest:
+            shift = min(counter - self.highest, self.SIZE)
+            self._seen = ((self._seen << shift) | 1) & ((1 << self.SIZE) - 1)
+            self.highest = counter
+            return True
+        age = self.highest - counter
+        if age >= self.SIZE or self._seen >> age & 1:
+            return False
+        self._seen |= 1 << age
+        return True
+
+
 class ClientRegistry:
     """Connections and their pending messages, keyed by api_key.
 
@@ -654,6 +679,30 @@ class HiveMindHttpHandler(web.RequestHandler):
             return self.redis_state.is_connected(key)
         return False
 
+    def refuse_without_proof(self, key: str, operation: str) -> bool:
+        """Refuse a request that another holder of the access key can send.
+
+        The access key is not a secret. After the first request with a correct
+        proof, the session accepts no request without one. A client that never
+        sends a proof stays accepted, for clients older than the proof.
+        """
+        client = self.registry.get(key)
+        transport = getattr(client, "noise_transport", None)
+        if transport is None:
+            return False  # no session: nothing to prove yet
+        # only from the query: the proof signs the body
+        proof = self.get_query_argument("proof", "")
+        if not proof and not client.proofs.highest:
+            return False
+        counter = transport.session_proof.verify(operation, self.request.body, proof)
+        if counter is not None and client.proofs.accept(counter):
+            return False
+        LOG.warning(f"refused /{operation} for {client.peer}: no valid session proof")
+        self.set_status(401)
+        self.set_header("WWW-Authenticate", "HiveMind-Session-Proof")
+        self.write({"error": "Invalid session proof"})
+        return True
+
     def enqueue_message(self, key: str, payload: Union[bytes, str], is_bin: bool) -> None:
         if is_bin:
             payload = pybase64.b64encode(payload).decode("utf-8")
@@ -722,6 +771,7 @@ class HiveMindHttpHandler(web.RequestHandler):
         # so hivemind-core must use as few frames per message as it can. Set
         # as an attribute: a core without the field ignores it
         client.polled = True
+        client.proofs = ProofWindow()
         user = self.hm_protocol.db.get_client_by_api_key(key)
         if not user:
             # the key may have been added since the last sync; refresh once
@@ -807,6 +857,8 @@ class DisconnectHandler(HiveMindHttpHandler):
             if not key:
                 self.write({"error": "Missing authorization"})
                 return
+            if self.refuse_without_proof(key, "disconnect"):
+                return
             if key in HiveMindHttpHandler.registry:
                 client = self.get_client(useragent, key)
                 LOG.info(f"disconnecting client: {client.peer}")
@@ -838,6 +890,8 @@ class SendMessageHandler(HiveMindHttpHandler):
             useragent, key = self.decode_auth()
             if not key:
                 self.write({"error": "Missing authorization"})
+                return
+            if self.refuse_without_proof(key, "send_message"):
                 return
             # refuse if connect wasnt called first. 409 rather than a bare
             # 200: a client that lost its session (a listener restart, a
@@ -924,6 +978,8 @@ class GetMessagesHandler(HiveMindHttpHandler):
                 self.write({"error": "Missing authorization"})
                 return
 
+            if self.refuse_without_proof(key, "get_messages"):
+                return
             # refuse if connect wasnt called first
             if not self.is_connected(key):
                 self.write({"error": "Client is not connected"})
@@ -946,6 +1002,8 @@ class GetBinMessagesHandler(HiveMindHttpHandler):
                 self.write({"error": "Missing authorization"})
                 return
 
+            if self.refuse_without_proof(key, "get_binary_messages"):
+                return
             # refuse if connect wasnt called first
             if not self.is_connected(key):
                 self.write({"error": "Client is not connected"})
