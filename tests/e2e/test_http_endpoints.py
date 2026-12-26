@@ -205,7 +205,7 @@ def _connected(client):
     client.connect()
     client.wait_for_handshake()
     session = HiveMindHttpHandler.registry.get(ACCESS_KEY)
-    assert _wait_for(lambda: session.proofs.highest)
+    assert _wait_for(lambda: HiveMindHttpHandler.registry.proofs[ACCESS_KEY].highest)
     return session
 
 
@@ -252,7 +252,7 @@ def test_a_client_without_proofs_keeps_its_session(listener, client, monkeypatch
     session = HiveMindHttpHandler.registry.get(ACCESS_KEY)
     session.send(HiveMessage(HiveMessageType.BUS, Message("e2e.pong", {"n": 4})))
     assert _wait_for(lambda: received)
-    assert session.proofs.highest == 0
+    assert HiveMindHttpHandler.registry.proofs[ACCESS_KEY].highest == 0
     client.disconnect()
     assert ACCESS_KEY not in HiveMindHttpHandler.registry
 

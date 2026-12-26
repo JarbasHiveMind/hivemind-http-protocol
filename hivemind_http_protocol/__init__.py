@@ -6,7 +6,7 @@ import os
 import os.path
 import threading
 import time
-from collections import deque
+from collections import defaultdict, deque
 from os import makedirs
 from os.path import join
 from socket import gethostname
@@ -464,6 +464,7 @@ class ClientRegistry:
     def __init__(self, maxsize: int = DEFAULT_MAX_UNDELIVERED,
                  ttl: float = DEFAULT_UNDELIVERED_TTL):
         self.clients: Dict[str, HiveMindClientConnection] = {}
+        self.proofs: Dict[str, ProofWindow] = defaultdict(ProofWindow)
         self.undelivered = RetentionStore(maxsize, ttl)
         self.undelivered_bin = RetentionStore(maxsize, ttl)
 
@@ -478,6 +479,7 @@ class ClientRegistry:
 
     def pop(self, key: str) -> None:
         self.clients.pop(key, None)
+        self.proofs.pop(key, None)
         self.undelivered.pop(key, None)
         self.undelivered_bin.pop(key, None)
 
@@ -493,6 +495,7 @@ class ClientRegistry:
 
     def clear(self) -> None:
         self.clients.clear()
+        self.proofs.clear()
         self.undelivered.clear()
         self.undelivered_bin.clear()
 
@@ -690,12 +693,13 @@ class HiveMindHttpHandler(web.RequestHandler):
         transport = getattr(client, "noise_transport", None)
         if transport is None:
             return False  # no session: nothing to prove yet
+        window = self.registry.proofs[key]
         # only from the query: the proof signs the body
         proof = self.get_query_argument("proof", "")
-        if not proof and not client.proofs.highest:
+        if not proof and not window.highest:
             return False
         counter = transport.session_proof.verify(operation, self.request.body, proof)
-        if counter is not None and client.proofs.accept(counter):
+        if counter is not None and window.accept(counter):
             return False
         LOG.warning(f"refused /{operation} for {client.peer}: no valid session proof")
         self.set_status(401)
@@ -771,7 +775,6 @@ class HiveMindHttpHandler(web.RequestHandler):
         # so hivemind-core must use as few frames per message as it can. Set
         # as an attribute: a core without the field ignores it
         client.polled = True
-        client.proofs = ProofWindow()
         user = self.hm_protocol.db.get_client_by_api_key(key)
         if not user:
             # the key may have been added since the last sync; refresh once

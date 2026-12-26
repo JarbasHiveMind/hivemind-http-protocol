@@ -116,6 +116,7 @@ def _make_handler(cls, auth_value, proto, *, extra_get_arg=None):
         return default
 
     h.get_argument = MagicMock(side_effect=_get_arg)
+    h.get_query_argument = MagicMock(return_value="")  # a client without proofs
     return h
 
 
