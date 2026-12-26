@@ -100,7 +100,10 @@ When the `hivemind-redis-db-plugin` database block has `index_prefix` or `prefix
 
 | Limit | What to do | Issue |
 | :--- | :--- | :--- |
-| A client that ends without `/disconnect` gets no handshake at its next `/connect`. | Send `POST /disconnect` with its key, or restart hivemind-core. | [#77](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/77) |
+| A client that ends without `/disconnect` gets no handshake at its next `/connect`. | Restart hivemind-core. For a client without session proofs, `POST /disconnect` with its key is enough. | [#77](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/77) |
+| A client without session proofs has no protection from another party that knows its access key. | Update hivemind-bus-client on the satellite. | |
+| During the handshake, another party that knows the access key can take the handshake frames, and the client then cannot connect. | Give the client a new key. | [#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83) |
+| With Redis, only the replica that did the handshake checks the session proof. | Let the reverse proxy alone reach the replicas, and route by the `authorization` argument. | [#84](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/84) |
 | Two clients with one access key disturb each other. | Give each client its own key. | [#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83) |
 | With Redis, a client that lost power can return on another replica while a frame waits for it. Its first `connect()` then fails. | Connect again. | [#84](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/84) |
 | A stored password that is too weak gives status 500 and no reason. | Read the server log, and give the client a stronger password. | [#87](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/87) |

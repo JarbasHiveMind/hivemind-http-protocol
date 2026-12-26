@@ -26,13 +26,25 @@ The value is the Base64 form of `useragent:access_key`, for example of `my-satel
 The first `:` separates the two parts.
 No request carries the password: the client uses it in the Noise handshake.
 
+### The `proof` argument
+
+The access key is not a secret, so it does not show that a request comes from the client that holds the session.
+After the handshake, each request except `/connect` thus carries a `proof` argument in the query string.
+The value is `<counter>.<mac>`.
+HIVEMIND-TRANSPORT-1 §4.1 describes the key, the value and the rules, with a test vector.
+In Python, `NoiseTransport.session_proof.sign("get_messages")` from hivemind-bus-client makes it.
+
+- After the first correct proof, the session accepts only requests with a proof.
+- The listener accepts each counter one time. A counter can arrive late, but less than 64 behind the highest one.
+- A client that never sends a proof keeps its session. Each party that knows its access key can then read its queue and end its session.
+
 | Endpoint | Method | Arguments |
 | :--- | :--- | :--- |
 | `/connect` | POST | `authorization` |
-| `/disconnect` | POST | `authorization` |
-| `/send_message` | POST | `authorization`, `message`, `binary` |
-| `/get_messages` | GET | `authorization` |
-| `/get_binary_messages` | GET | `authorization` |
+| `/disconnect` | POST | `authorization`, `proof` |
+| `/send_message` | POST | `authorization`, `proof`, `message`, `binary` |
+| `/get_messages` | GET | `authorization`, `proof` |
+| `/get_binary_messages` | GET | `authorization`, `proof` |
 
 ### The `message` and `binary` arguments
 
@@ -74,9 +86,11 @@ Read the body and not only the status code: some errors have status 200.
 | `/get_binary_messages` | 500 | `{"error": "Retrieving messages failed"}` |
 
 An empty access key gives `Missing authorization` with status 200.
+Each endpoint except `/connect` can also answer 401 with `{"error": "Invalid session proof"}`.
 
 What to do:
 
+- **401**: the session needs a proof, and the request has none, a wrong one or one that was used before. The session does not change. A client that lost its session calls `/connect`.
 - **403**: the client database does not have the access key. For an unknown key the listener reads the database again, at most one time each second. A client that you add while the server runs can thus connect.
 - **`buffered`**: the frame is one part of a large message. hivemind-core gets that message with its last part. The listener gives the same answer when hivemind-core drops a message that it cannot read. The server log reports a dropped message. Above a limit of such messages in one time window, the log gives only their count.
 - **`Client is not connected`**: call `/connect` and do the handshake.
