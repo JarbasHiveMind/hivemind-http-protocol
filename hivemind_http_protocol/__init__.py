@@ -6,6 +6,7 @@ import os
 import os.path
 import threading
 import time
+import uuid
 from collections import deque
 from os import makedirs
 from os.path import join
@@ -147,6 +148,11 @@ class HiveMindHttpProtocol(NetworkProtocol):
                     self.hm_protocol.handle_client_disconnected(client)
                 except Exception:
                     LOG.exception(f"disconnect callbacks failed for {client.peer}")
+                if HiveMindHttpHandler.redis_state is not None:
+                    try:
+                        HiveMindHttpHandler.redis_state.let_go(key)
+                    except Exception as e:
+                        LOG.warning(f"{client.peer} must wait to use another replica: {e}")
         finally:
             ioloop.IOLoop.current().stop()
 
@@ -481,6 +487,10 @@ class RedisHttpSessionState:
     land on different pods. This store keeps only the small pieces that need
     to cross replicas: the connected flag and the pending text/binary queues.
     """
+    #: Seconds after its last accepted request in which a proven session is in
+    #: use. Another replica refuses a /connect until then.
+    IN_USE_S = 15
+    process_id = uuid.uuid4().hex  # two listeners can share a replica_id
 
     def __init__(
             self,
@@ -522,12 +532,37 @@ class RedisHttpSessionState:
         # later cache-miss mints a new one mid-session (EXPIRE on a missing
         # key is a harmless no-op)
         self.client.expire(self._key(key, "nonce"), self.session_ttl_s)
+        # without it, the other replicas serve the session with no proof
+        self.client.expire(self._key(key, "holder"), self.session_ttl_s)
 
     def is_connected(self, key: str) -> bool:
         return bool(self.client.exists(self._key(key, "session")))
 
+    def hold(self, key: str) -> None:
+        """Say that this process has the session that proves its requests."""
+        self.client.setex(self._key(key, "holder"), self.session_ttl_s, self.process_id)
+        self.client.setex(self._key(key, "in_use"), self.IN_USE_S, self.process_id)
+
+    def held_elsewhere(self, key: str) -> bool:
+        """True while another process has a session that needs proofs."""
+        return self.client.get(self._key(key, "holder")) not in (None, self.process_id)
+
+    def in_use(self, key: str) -> bool:
+        return bool(self.client.exists(self._key(key, "in_use")))
+
+    def let_go(self, key: str) -> None:
+        """Let another replica replace the session at once."""
+        if not self.held_elsewhere(key):
+            self.client.delete(self._key(key, "in_use"))
+
     def disconnect(self, key: str) -> None:
+        if not self.held_elsewhere(key):  # else a leftover of this replica ends
+            self.forget(key)
+
+    def forget(self, key: str) -> None:
         self.client.delete(
+            self._key(key, "holder"),
+            self._key(key, "in_use"),
             self._key(key, "session"),
             self._key(key, "messages"),
             self._key(key, "bin_messages"),
@@ -554,6 +589,8 @@ class RedisHttpSessionState:
         return self.client.get(redis_key) or nonce
 
     def enqueue(self, key: str, payload: str, is_bin: bool) -> None:
+        if self.held_elsewhere(key):
+            return  # a frame of another Noise session: the client cannot read it
         queue_key = self._key(key, "bin_messages" if is_bin else "messages")
         self.client.rpush(queue_key, payload)
         self.client.expire(queue_key, self.queue_ttl_s)
@@ -653,6 +690,52 @@ class HiveMindHttpHandler(web.RequestHandler):
         if self.redis_state is not None:
             return self.redis_state.is_connected(key)
         return False
+
+    def refuse_second_session(self, key: str) -> bool:
+        """Refuse a /connect while a session that needs proofs is in use."""
+        client = self.registry.get(key)
+        if self.redis_state is not None and self.redis_state.held_elsewhere(key):
+            if not self.redis_state.in_use(key):
+                if client is not None:
+                    client.disconnect()
+                self.redis_state.forget(key)
+                return False
+        else:
+            transport = getattr(client, "noise_transport", None)
+            if transport is None or not transport.session_proof.used:
+                return False
+        # not 200: the caller would wait for a handshake that never comes
+        self.set_status(429)
+        self.write({"error": "connection_limit"})
+        return True
+
+    def refuse_without_proof(self, key: str, operation: str) -> bool:
+        """Refuse a request that another holder of the access key can send.
+
+        The access key is not a secret. After the first request with a correct
+        proof, the session accepts no request without one. A client that never
+        sends a proof stays accepted, for clients older than the proof.
+        """
+        client = self.registry.get(key)
+        transport = getattr(client, "noise_transport", None)
+        # only from the query, as bytes: the proof signs the body
+        proof = self.request.query_arguments.get("proof", [b""])[-1].decode("ascii", "replace")
+        if self.redis_state is not None and self.redis_state.held_elsewhere(key):
+            valid = False  # only the holder has the Noise session
+        elif transport is None or not (proof or transport.session_proof.used):
+            return False
+        else:
+            valid = transport.session_proof.verify(operation, self.request.body, proof)
+        if valid:
+            if self.redis_state is not None:
+                self.redis_state.hold(key)
+            return False
+        # debug: whoever knows the key could fill the log
+        LOG.debug(f"refused /{operation}: no valid session proof")
+        self.set_status(401)
+        self.set_header("WWW-Authenticate", "HiveMind-Session-Proof")
+        self.write({"error": "Invalid session proof"})
+        return True
 
     def enqueue_message(self, key: str, payload: Union[bytes, str], is_bin: bool) -> None:
         if is_bin:
@@ -781,6 +864,9 @@ class ConnectHandler(HiveMindHttpHandler):
                 self.write({"error": "Missing authorization"})
                 return
 
+            if self.refuse_second_session(key):
+                return
+
             was_local = key in self.registry
             client = self.get_client(useragent, key)
             if client is None:
@@ -806,6 +892,8 @@ class DisconnectHandler(HiveMindHttpHandler):
             useragent, key = self.decode_auth()
             if not key:
                 self.write({"error": "Missing authorization"})
+                return
+            if self.refuse_without_proof(key, "disconnect"):
                 return
             if key in HiveMindHttpHandler.registry:
                 client = self.get_client(useragent, key)
@@ -838,6 +926,8 @@ class SendMessageHandler(HiveMindHttpHandler):
             useragent, key = self.decode_auth()
             if not key:
                 self.write({"error": "Missing authorization"})
+                return
+            if self.refuse_without_proof(key, "send_message"):
                 return
             # refuse if connect wasnt called first. 409 rather than a bare
             # 200: a client that lost its session (a listener restart, a
@@ -924,6 +1014,8 @@ class GetMessagesHandler(HiveMindHttpHandler):
                 self.write({"error": "Missing authorization"})
                 return
 
+            if self.refuse_without_proof(key, "get_messages"):
+                return
             # refuse if connect wasnt called first
             if not self.is_connected(key):
                 self.write({"error": "Client is not connected"})
@@ -946,6 +1038,8 @@ class GetBinMessagesHandler(HiveMindHttpHandler):
                 self.write({"error": "Missing authorization"})
                 return
 
+            if self.refuse_without_proof(key, "get_binary_messages"):
+                return
             # refuse if connect wasnt called first
             if not self.is_connected(key):
                 self.write({"error": "Client is not connected"})
