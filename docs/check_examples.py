@@ -143,9 +143,12 @@ def answers_of(cls, method):
     return found
 
 
+HTTP_VERBS = ("get", "head", "post", "put", "patch", "delete", "options")
 for route, cls in routes.items():
     node = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == cls)
-    method = next(n.name for n in node.body if isinstance(n, ast.AsyncFunctionDef))
+    # The request method, not the first async helper of the handler.
+    method = next(n.name for n in node.body
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name in HTTP_VERBS)
     methods[route] = method.upper()
     names = [c.args[0].value for c in calls(node, "self.get_argument")]
     arguments[route] = ", ".join(f"`{a}`" for a in ["authorization", *names])

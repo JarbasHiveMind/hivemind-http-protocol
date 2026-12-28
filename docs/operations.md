@@ -1,7 +1,7 @@
 # Operations
 
 <!-- agent-hint
-covers: TLS, queue limits, several replicas with Redis and known limits
+covers: TLS, the poll interval, queue limits, a satellite that returns, several replicas with Redis and known limits
 source: hivemind_http_protocol/__init__.py, hivemind_http_protocol/_self_signed.py, pyproject.toml
 generated: no
 verify: python3 docs/check_examples.py
@@ -36,6 +36,15 @@ For `https://`, give the plugin a certificate that the client trusts, with the s
 The default paths are the same as those of hivemind-websocket-protocol, so the two listeners use one pair.
 A `<cert_name>.lock` file in `cert_dir` lets one process at a time write the pair.
 
+## Poll interval
+
+Poll `/get_messages` and `/get_binary_messages` at least every 5 seconds.
+After 6 seconds without a request, another client with the same access key can end the connection.
+
+`HiveMindHTTPClient` calls your message handlers in its polling thread.
+A handler that takes more than 6 seconds stops the polling for too long.
+Do slow work in another thread.
+
 ## Queue limits
 
 With the `memory` backend, the listener limits what it keeps for a client that does not poll.
@@ -50,14 +59,38 @@ Set `undelivered_ttl` much longer than the poll interval of your clients.
 The `redis` backend does not use these two keys.
 It uses `queue_ttl_s`.
 
+## A satellite that returns
+
+A satellite that loses power sends no `/disconnect`.
+It connects again when its program starts and calls `connect()`.
+This takes about 10 seconds or less, and you do not have to restart the server.
+
+If `connect()` fails with `timed out waiting for HiveMind handshake`, stop the program of the satellite and start it again.
+A late poll of the same satellite has the same effect as a second client, so one restart tells the two cases apart.
+If it fails again, a second program can be using the same access key, for example another satellite with a copy of the settings.
+Each satellite needs its own access key.
+Stop the second program, or give it its own credentials:
+
+1. Run `hivemind-core add-client` on the server. It prints a new access key, a
+   new password and the node ID.
+2. Put the access key and the password in the settings of the second program.
+3. A new client can send no messages. Allow each message type that the program
+   sends. These two types permit voice questions, here for the node ID 5:
+   `hivemind-core allow-msg ovos.utterance.handle recognizer_loop:utterance 5`.
+4. Start the second program with its new settings. Then stop the satellite that
+   failed and start it again.
+
 ## Several replicas
 
 The `redis` backend shares some state between replicas: the connected flag, the reply queues and the connection nonce.
 It does not share the Noise session.
 The replica that did the handshake is the only one that can read the frames of the client.
 With the `memory` backend, all requests of one client must thus reach the same replica.
-With the `redis` backend, each replica can answer a poll.
+With the `redis` backend, a poll that reaches another replica still gets the replies of the client.
 `/connect`, `/send_message` and `/disconnect` of one client must still reach the same replica.
+A replica also does not see the requests that another replica received.
+It can take a live client for dead, and then the next `/connect` with the same access key ends the connection of that client.
+All requests of one client must thus reach the same replica with each backend.
 
 Configure the reverse proxy for this.
 `HiveMindHTTPClient` does not keep cookies, so do not route it by the `hivemind_http_replica` cookie.
@@ -100,7 +133,6 @@ When the `hivemind-redis-db-plugin` database block has `index_prefix` or `prefix
 
 | Limit | What to do | Issue |
 | :--- | :--- | :--- |
-| A client that ends without `/disconnect` gets no handshake at its next `/connect`. | Send `POST /disconnect` with its key, or restart hivemind-core. | [#77](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/77) |
 | Two clients with one access key disturb each other. | Give each client its own key. | [#83](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/83) |
 | With Redis, a client that lost power can return on another replica while a frame waits for it. Its first `connect()` then fails. | Connect again. | [#84](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/84) |
 | A stored password that is too weak gives status 500 and no reason. | Read the server log, and give the client a stronger password. | [#87](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/87) |

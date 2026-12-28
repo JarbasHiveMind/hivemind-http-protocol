@@ -18,6 +18,24 @@ This page is for the author of an HTTP client.
 3. After the handshake, each frame in the two directions is a Noise transport frame. Send each one with `binary=1`. Read the replies from `GET /get_binary_messages`.
 4. `POST /disconnect` before the client ends.
 
+### A client that starts again
+
+After a reboot, a client does these steps:
+
+1. Call `/connect`. The answer can take 6 seconds, because the server first
+   makes sure that the old connection is dead. Set the timeout of this request
+   to 10 seconds or more. Send no other request with the same access key until
+   the answer arrives. A poll during the wait keeps the old connection. If you
+   send more `/connect` requests during the wait, the waits add up: 6 seconds
+   for each request.
+2. Poll `/get_messages` for the handshake messages, and do the handshake. If
+   the old connection was dead, the server ended it and dropped its messages.
+3. Poll `/get_binary_messages`. After the handshake, all messages arrive there.
+
+`Connected` does not mean that you have a new connection.
+If no handshake message arrives in 30 seconds, stop all requests and do the steps again from step 1.
+If that fails too, look for a second client that uses the same access key.
+
 ## Request
 
 Each request names the client with the `authorization` argument.
@@ -79,8 +97,8 @@ What to do:
 
 - **403**: the client database does not have the access key. For an unknown key the listener reads the database again, at most one time each second. A client that you add while the server runs can thus connect.
 - **`buffered`**: the frame is one part of a large message. hivemind-core gets that message with its last part. The listener gives the same answer when hivemind-core drops a message that it cannot read. The server log reports a dropped message. Above a limit of such messages in one time window, the log gives only their count.
-- **`Client is not connected`**: call `/connect` and do the handshake.
-- **`No Noise session`**: this listener has no handshake for the client. Call `/disconnect`, then `/connect`, and do the handshake.
+- **`Client is not connected`**: `/connect` was not called first, the server dropped the session, or a server with the `memory` backend restarted. Call `/connect` and do the handshake.
+- **`No Noise session`**: this listener has no handshake for the client: a binary frame arrived before the handshake was complete. With the `redis` backend, the cause can also be a restart of the server, or a request that reached another replica than the handshake did (see [Several replicas](operations.md#several-replicas)). Call `/disconnect`, then `/connect`, and do the handshake.
 - **500**: the server log gives the cause. An `authorization` value that does not decode to `useragent:access_key` gives this status. A stored password below the strength policy of hivemind-core does too ([#87](https://github.com/JarbasHiveMind/hivemind-http-protocol/issues/87)).
 
 A poll removes the frames that it returns.
@@ -91,6 +109,8 @@ The items of `b64_messages` are Base64 text.
 
 Each answer has the headers `X-HiveMind-HTTP-Replica` and `X-HiveMind-HTTP-Session-Backend`.
 A successful `/connect` also sets the cookie `hivemind_http_replica`.
+A client must reach one replica for the life of its session, with each session backend.
+See [Several replicas](operations.md#several-replicas).
 
 ## Request size
 
